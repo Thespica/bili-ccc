@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili Watchlater CC Copier
 // @namespace    https://github.com/local/watchlater-cc
-// @version      0.1.7
+// @version      0.1.22
 // @description  Copy Bilibili video subtitles from video pages and watch-later lists.
 // @author       watchlater-cc
 // @match        https://www.bilibili.com/video/*
@@ -27,11 +27,20 @@
 
   const SCRIPT_PREFIX = 'bwcc';
   const API_BASE = 'https://api.bilibili.com';
-  const DEFAULT_SHORTCUT = 'Alt+Shift+C';
+  const DEFAULT_SHORTCUT = getDefaultShortcut();
   const DEFAULT_LANGUAGE = 'zh';
   const DEFAULT_FORMAT = 'plain';
   const DEFAULT_DEBUG = false;
+  const DEFAULT_VIDEO_BUTTON_MODE = 'full';
+  const VIDEO_BUTTON_MODES = ['full', 'icon', 'hidden'];
+  const VIDEO_BUTTON_MODE_LABELS = {
+    full: '显示图标和文字',
+    icon: '仅显示图标',
+    hidden: '隐藏（仅快捷键）',
+  };
+  const COPY_DIAGNOSTIC_LIMIT = 160;
   const VIDEO_ENHANCE_DEBOUNCE_MS = 800;
+  const VIDEO_FLOATING_FALLBACK_RETRY_LIMIT = 4;
   const WATCHLATER_ENHANCE_DEBOUNCE_MS = 1000;
   const WATCHLATER_CARD_SELECTOR = [
     '.watchlater-list-container > .video-card.video-card--grid',
@@ -76,13 +85,17 @@
     '<path d="M8 4.75A2.75 2.75 0 0 1 10.75 2h2.5A2.75 2.75 0 0 1 16 4.75V5h1.25A2.75 2.75 0 0 1 20 7.75v10.5A2.75 2.75 0 0 1 17.25 21H6.75A2.75 2.75 0 0 1 4 18.25V7.75A2.75 2.75 0 0 1 6.75 5H8v-.25Zm1.5.25h5v-.25c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25V5Zm-2.75 1.5c-.69 0-1.25.56-1.25 1.25v10.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25V7.75c0-.69-.56-1.25-1.25-1.25H6.75Zm2.75 4.25c0-.41.34-.75.75-.75h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75Zm0 3.5c0-.41.34-.75.75-.75h5.5a.75.75 0 0 1 0 1.5h-5.5a.75.75 0 0 1-.75-.75Z"></path>',
     '</svg>',
   ].join('');
-
   let observer = null;
+  let observerRoot = null;
   let scheduled = 0;
   let lastUrl = location.href;
   let activeCopy = null;
   let debugEnabled = null;
   let lastWatchlaterScanLogAt = 0;
+  let videoToolbarRetryCount = 0;
+  let watchlaterRootRetryCount = 0;
+  let copySequence = 0;
+  const copyDiagnostics = [];
 
   function init() {
     logDebug('init', {
@@ -90,6 +103,7 @@
       shortcut: getShortcut(),
       language: getPreferredLanguage(),
       format: getCopyFormat(),
+      videoButtonMode: getVideoButtonMode(),
     });
     addStyles();
     registerMenuCommands();
@@ -103,49 +117,119 @@
   function addStyles() {
     const css = `
       .${SCRIPT_PREFIX}-video-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        width: auto;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: #61666d;
+        cursor: pointer;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 400;
+        line-height: 32px;
+        white-space: nowrap;
+        appearance: none;
+        transition: color .16s ease, opacity .16s ease;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        height: 32px;
+        white-space: nowrap;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--icon {
+        width: 32px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--icon .${SCRIPT_PREFIX}-video-button {
+        width: 32px;
+        gap: 0;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating {
         position: fixed;
         right: 24px;
         bottom: 96px;
         z-index: 2147483640;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 108px;
         height: 36px;
         padding: 0 14px;
-        border: 0;
         border-radius: 18px;
         background: #00aeec;
-        color: #fff;
         box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
-        cursor: pointer;
-        font-size: 14px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating.${SCRIPT_PREFIX}-video-button-wrap--icon {
+        width: 36px;
+        padding: 0;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button {
+        height: 36px;
+        color: #fff;
         font-weight: 500;
         line-height: 36px;
-        transition: background .16s ease, transform .16s ease, opacity .16s ease;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating.${SCRIPT_PREFIX}-video-button-wrap--icon .${SCRIPT_PREFIX}-video-button {
+        width: 36px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button:hover,
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button:active,
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button[data-state="success"],
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button[data-state="error"] {
+        color: #fff;
       }
 
       .${SCRIPT_PREFIX}-video-button:hover {
-        background: #00bdf5;
-        transform: translateY(-1px);
+        color: #00aeec;
       }
 
       .${SCRIPT_PREFIX}-video-button:active {
-        transform: translateY(0);
+        color: #008ac5;
       }
 
       .${SCRIPT_PREFIX}-video-button[disabled] {
         cursor: default;
         opacity: .72;
-        transform: none;
       }
 
-      .${SCRIPT_PREFIX}-video-button svg,
+      .${SCRIPT_PREFIX}-video-button[data-state="success"] {
+        color: #2ac864;
+      }
+
+      .${SCRIPT_PREFIX}-video-button[data-state="error"] {
+        color: #ff6699;
+      }
+
       .${SCRIPT_PREFIX}-watchlater-button svg {
         width: 16px;
         height: 16px;
         fill: currentColor;
         flex: 0 0 auto;
+      }
+
+      .${SCRIPT_PREFIX}-video-button svg {
+        width: 20px;
+        height: 20px;
+        flex: 0 0 auto;
+        fill: currentColor;
+        margin-right: 0 !important;
+      }
+
+      .${SCRIPT_PREFIX}-video-button svg path {
+        stroke: currentColor;
+        stroke-width: .35;
+        stroke-linejoin: round;
       }
 
       .${SCRIPT_PREFIX}-watchlater-button {
@@ -162,6 +246,7 @@
         color: #9499a0;
         cursor: pointer;
         vertical-align: middle;
+        appearance: none;
         transition: color .16s ease, background .16s ease;
       }
 
@@ -195,14 +280,27 @@
 
       .${SCRIPT_PREFIX}-watchlater-button[disabled] {
         cursor: default;
-        opacity: .68;
+        opacity: 1;
       }
 
-      .${SCRIPT_PREFIX}-watchlater-button[data-state="success"] {
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"],
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover,
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"],
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover {
+        color: #00aeec;
+      }
+
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="success"],
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover,
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"],
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover {
         color: #2ac864;
       }
 
-      .${SCRIPT_PREFIX}-watchlater-button[data-state="error"] {
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="error"],
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover,
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"],
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover {
         color: #ff6699;
       }
 
@@ -229,6 +327,77 @@
         opacity: 1;
         transform: translate(-50%, 0);
       }
+
+      .${SCRIPT_PREFIX}-shortcut-mask {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483642;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: rgba(24, 25, 28, .42);
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-dialog {
+        width: min(420px, calc(100vw - 48px));
+        padding: 22px;
+        border-radius: 8px;
+        background: #fff;
+        color: #18191c;
+        box-shadow: 0 18px 54px rgba(0, 0, 0, .26);
+        font-size: 14px;
+        line-height: 1.5;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-dialog h2 {
+        margin: 0 0 14px;
+        font-size: 18px;
+        font-weight: 600;
+        line-height: 1.35;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-current {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 46px;
+        margin: 0 0 14px;
+        padding: 0 12px;
+        border: 1px solid #e3e5e7;
+        border-radius: 6px;
+        background: #f6f7f8;
+        color: #00aeec;
+        font-size: 20px;
+        font-weight: 600;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-hint {
+        margin: 0 0 18px;
+        color: #61666d;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-actions button {
+        min-width: 72px;
+        height: 32px;
+        padding: 0 12px;
+        border: 1px solid #e3e5e7;
+        border-radius: 4px;
+        background: #fff;
+        color: #18191c;
+        cursor: pointer;
+      }
+
+      .${SCRIPT_PREFIX}-shortcut-actions button:hover {
+        border-color: #00aeec;
+        color: #00aeec;
+      }
     `;
 
     if (typeof GM_addStyle === 'function') {
@@ -246,19 +415,8 @@
       return;
     }
 
-    GM_registerMenuCommand(`设置复制字幕快捷键（当前：${getShortcut() || '已禁用'}）`, () => {
-      const next = prompt(
-        '输入快捷键，例如 Alt+Shift+C、Ctrl+Shift+C、Meta+Shift+C。留空可禁用快捷键。',
-        getShortcut()
-      );
-      if (next === null) {
-        return;
-      }
-
-      const normalized = normalizeShortcutInput(next);
-      setValue('shortcut', normalized);
-      updateVideoButtonTitle();
-      alert(normalized ? `已设置为 ${normalized}` : '已禁用快捷键');
+    GM_registerMenuCommand(`设置复制字幕快捷键（当前：${formatShortcutForDisplay(getShortcut()) || '已禁用'}）`, () => {
+      openShortcutCaptureDialog();
     });
 
     GM_registerMenuCommand(`设置字幕语言优先级（当前：${getPreferredLanguage()}）`, () => {
@@ -288,32 +446,164 @@
       alert(`已设置为 ${format}`);
     });
 
-    GM_registerMenuCommand(`调试日志：${isDebugEnabled() ? '开' : '关'}`, () => {
+    GM_registerMenuCommand(`设置单个视频页复制按钮（当前：${getVideoButtonModeLabel(getVideoButtonMode())}）`, () => {
+      const next = prompt(
+        [
+          '选择单个视频页复制按钮：',
+          '1. 显示图标和文字',
+          '2. 仅显示图标',
+          '3. 隐藏（仅快捷键）',
+          '',
+          '也可以输入 full、icon 或 hidden。',
+        ].join('\n'),
+        getVideoButtonMode()
+      );
+      if (next === null) {
+        return;
+      }
+
+      const mode = normalizeVideoButtonMode(next);
+      if (!mode) {
+        alert('只能选择 1、2、3，或输入 full、icon、hidden。');
+        return;
+      }
+
+      setValue('videoButtonMode', mode);
+      enhanceVideoPage();
+      alert(`单个视频页复制按钮已设置为：${getVideoButtonModeLabel(mode)}。刷新页面后菜单文案会更新。`);
+    });
+
+    GM_registerMenuCommand(`调试记录：${isDebugEnabled() ? '开' : '关'}`, () => {
       const next = !isDebugEnabled();
       setValue('debug', String(next));
       debugEnabled = next;
-      alert(`调试日志已${next ? '开启' : '关闭'}。刷新页面后菜单文案会更新。`);
+      if (next) {
+        copyDiagnostics.length = 0;
+        copySequence = 0;
+      }
+      alert(`调试记录已${next ? '开启，已清空旧记录' : '关闭'}。刷新页面后菜单文案会更新。`);
     });
 
-    GM_registerMenuCommand('调试：重新扫描页面', () => {
-      logDebug('manual rescan requested');
-      scheduleEnhance();
+    GM_registerMenuCommand('调试：复制调试信息', async () => {
+      await copyRecentCopyDiagnostics();
+    });
+  }
+
+  function openShortcutCaptureDialog() {
+    document.querySelector(`.${SCRIPT_PREFIX}-shortcut-mask`)?.remove();
+
+    if (!document.body) {
+      alert('页面还没准备好，请稍后再设置快捷键。');
+      return;
+    }
+
+    const mask = document.createElement('div');
+    mask.className = `${SCRIPT_PREFIX}-shortcut-mask`;
+    mask.tabIndex = -1;
+
+    const dialog = document.createElement('div');
+    dialog.className = `${SCRIPT_PREFIX}-shortcut-dialog`;
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', '设置复制字幕快捷键');
+
+    const title = document.createElement('h2');
+    title.textContent = '设置复制字幕快捷键';
+
+    const current = document.createElement('div');
+    current.className = `${SCRIPT_PREFIX}-shortcut-current`;
+    current.textContent = formatShortcutForDisplay(getShortcut()) || '已禁用';
+
+    const hint = document.createElement('p');
+    hint.className = `${SCRIPT_PREFIX}-shortcut-hint`;
+    hint.textContent = isApplePlatform()
+      ? '直接按新的组合键。Command 和 Option 会自动识别；Esc 取消，Delete 清空。'
+      : '直接按新的组合键。Esc 取消，Backspace 或 Delete 清空。';
+
+    const actions = document.createElement('div');
+    actions.className = `${SCRIPT_PREFIX}-shortcut-actions`;
+
+    const clearButton = document.createElement('button');
+    clearButton.type = 'button';
+    clearButton.textContent = '清空';
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.textContent = '取消';
+
+    actions.append(clearButton, cancelButton);
+    dialog.append(title, current, hint, actions);
+    mask.appendChild(dialog);
+
+    function closeDialog() {
+      window.removeEventListener('keydown', handleShortcutCapture, true);
+      mask.remove();
+    }
+
+    function saveShortcut(shortcut) {
+      setValue('shortcut', shortcut);
+      updateVideoButtonDisplay();
+      closeDialog();
+      showToast(shortcut ? `快捷键已设置为 ${formatShortcutForDisplay(shortcut)}` : '已禁用快捷键');
+    }
+
+    function handleShortcutCapture(event) {
+      if (event.isComposing || event.repeat) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+
+      const key = normalizeEventKey(event);
+      if (key === 'Escape') {
+        closeDialog();
+        return;
+      }
+      if (key === 'Backspace' || key === 'Delete') {
+        saveShortcut('');
+        return;
+      }
+
+      const shortcut = normalizeKeyboardEvent(event);
+      if (!hasShortcutPrimaryKey(shortcut)) {
+        current.textContent = formatShortcutForDisplay(shortcut) || '继续按一个字母或功能键';
+        return;
+      }
+
+      saveShortcut(shortcut);
+    }
+
+    clearButton.addEventListener('click', () => saveShortcut(''));
+    cancelButton.addEventListener('click', closeDialog);
+    mask.addEventListener('click', event => {
+      if (event.target === mask) {
+        closeDialog();
+      }
     });
 
-    GM_registerMenuCommand('调试：输出页面快照', () => {
-      dumpDebugSnapshot();
-    });
+    document.body.appendChild(mask);
+    window.addEventListener('keydown', handleShortcutCapture, true);
+    mask.focus();
+  }
 
-    GM_registerMenuCommand('调试：复制稍后再看定位信息', async () => {
-      await copyWatchlaterLocatorReport();
-    });
+  function isShortcutCaptureOpen() {
+    return Boolean(document.querySelector(`.${SCRIPT_PREFIX}-shortcut-mask`));
   }
 
   function bindKeyboardShortcut() {
     document.addEventListener(
       'keydown',
       event => {
+        if (isShortcutCaptureOpen()) {
+          return;
+        }
+
         if (event.defaultPrevented || isEditableTarget(event.target)) {
+          return;
+        }
+        if (event.repeat || event.isComposing) {
           return;
         }
 
@@ -339,53 +629,39 @@
       observer.disconnect();
     }
 
-    const root = isWatchlaterPage()
-      ? getWatchlaterRoot() || document.querySelector('#app') || document.body
+    const watchlater = isWatchlaterPage();
+    const watchlaterRoot = watchlater ? getWatchlaterRoot() : null;
+    const root = watchlater
+      ? watchlaterRoot || document.querySelector('#app') || document.body
       : document.body;
 
-    observer = new MutationObserver(mutations => {
-      if (!isWatchlaterPage() || hasRelevantWatchlaterMutation(mutations)) {
-        scheduleEnhance();
+    observer = new MutationObserver(() => {
+      if (scheduled) {
+        return;
       }
+
+      if (!isWatchlaterPage()) {
+        scheduleEnhance();
+        return;
+      }
+
+      const currentRoot = getWatchlaterRoot();
+      if (currentRoot && observerRoot !== currentRoot) {
+        observeDom();
+      }
+
+      scheduleEnhance();
     });
+    observerRoot = root;
     observer.observe(root, {
       childList: true,
-      subtree: isWatchlaterPage(),
+      subtree: watchlater && Boolean(watchlaterRoot),
     });
     logDebug('observer configured', {
       root: root === document.body ? 'body' : getElementPath(root),
-      subtree: isWatchlaterPage(),
+      subtree: watchlater && Boolean(watchlaterRoot),
       href: location.href,
     });
-  }
-
-  function hasRelevantWatchlaterMutation(mutations) {
-    const root = getWatchlaterRoot();
-
-    for (const mutation of mutations) {
-      if (root && mutation.target instanceof Element && root.contains(mutation.target)) {
-        return true;
-      }
-
-      for (const node of mutation.addedNodes) {
-        if (!(node instanceof Element)) {
-          continue;
-        }
-
-        if (
-          node.matches('main.watchlater-list, .watchlater-list') ||
-          node.querySelector('main.watchlater-list, .watchlater-list')
-        ) {
-          return true;
-        }
-
-        if (root && (root.contains(node) || node.contains(root))) {
-          return true;
-        }
-      }
-    }
-
-    return false;
   }
 
   function patchHistory() {
@@ -412,6 +688,8 @@
     }
 
     lastUrl = location.href;
+    videoToolbarRetryCount = 0;
+    watchlaterRootRetryCount = 0;
     logDebug('url changed', { href: location.href });
     observeDom();
     scheduleEnhance();
@@ -441,36 +719,140 @@
   }
 
   function enhanceVideoPage() {
-    const shouldShow = isVideoLikePage();
-    const existing = document.querySelector(`.${SCRIPT_PREFIX}-video-button`);
+    const shouldShow = isVideoLikePage() && getVideoButtonMode() !== 'hidden';
+    const existingWrap = document.querySelector(`.${SCRIPT_PREFIX}-video-button-wrap`);
+    const existingLooseButton = findLooseVideoButton();
 
     if (!shouldShow) {
-      existing?.remove();
+      existingWrap?.remove();
+      existingLooseButton?.remove();
       return;
     }
 
-    if (existing) {
-      updateVideoButtonTitle();
+    const anchor = findVideoToolbarAnchor();
+    if (!anchor?.parentElement) {
+      videoToolbarRetryCount += 1;
+      const wrapper = existingWrap || createVideoToolbarButtonWrap();
+      if (shouldUseFloatingVideoButtonFallback()) {
+        placeFloatingVideoButton(wrapper);
+        updateVideoButtonDisplay();
+        scheduleEnhance(Math.min(3000, 500 + videoToolbarRetryCount * 150));
+        logDebug('video toolbar anchor not found, floating fallback used', {
+          retry: videoToolbarRetryCount,
+          href: location.href,
+        });
+        return;
+      }
+
+      wrapper.remove();
+      existingLooseButton?.remove();
+      scheduleEnhance(Math.min(3000, 500 + videoToolbarRetryCount * 150));
+      logDebug('video toolbar anchor not found, retry scheduled', {
+        retry: videoToolbarRetryCount,
+        href: location.href,
+      });
       return;
     }
 
-    const button = document.createElement('button');
+    videoToolbarRetryCount = 0;
+    const wrapper = existingWrap || createVideoToolbarButtonWrap();
+    placeVideoToolbarButton(wrapper, anchor);
+    updateVideoButtonDisplay();
+  }
+
+  function createVideoToolbarButtonWrap() {
+    const wrapper = document.createElement('div');
+    wrapper.className = `${SCRIPT_PREFIX}-video-button-wrap`;
+
+    const existingLooseButton = findLooseVideoButton();
+    const button = existingLooseButton || document.createElement('button');
     button.type = 'button';
     button.className = `${SCRIPT_PREFIX}-video-button`;
-    button.innerHTML = `${BUTTON_ICON}<span>复制字幕</span>`;
-    button.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      copyCurrentPageSubtitles(button);
-    });
+    if (!button.dataset.bwccBound) {
+      button.innerHTML = `${BUTTON_ICON}<span class="${SCRIPT_PREFIX}-video-button-label"></span>`;
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        copyCurrentPageSubtitles(button);
+      });
+      button.dataset.bwccBound = 'true';
+    }
 
-    document.body.appendChild(button);
-    updateVideoButtonTitle();
+    wrapper.appendChild(button);
+    return wrapper;
+  }
+
+  function placeVideoToolbarButton(wrapper, anchor) {
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--floating`);
+    wrapper.classList.add('video-toolbar-right-item');
+    if (wrapper.nextElementSibling !== anchor) {
+      anchor.insertAdjacentElement('beforebegin', wrapper);
+    }
+  }
+
+  function placeFloatingVideoButton(wrapper) {
+    wrapper.classList.remove('video-toolbar-right-item');
+    wrapper.classList.add(`${SCRIPT_PREFIX}-video-button-wrap--floating`);
+    if (wrapper.parentElement !== document.body) {
+      document.body.appendChild(wrapper);
+    }
+  }
+
+  function shouldUseFloatingVideoButtonFallback() {
+    return isWatchlaterPlaybackPage() || videoToolbarRetryCount >= VIDEO_FLOATING_FALLBACK_RETRY_LIMIT;
+  }
+
+  function findLooseVideoButton() {
+    return Array.from(document.querySelectorAll(`.${SCRIPT_PREFIX}-video-button`)).find(button => {
+      return !button.closest(`.${SCRIPT_PREFIX}-video-button-wrap`);
+    });
+  }
+
+  function findVideoToolbarAnchor() {
+    const candidates = [
+      { selector: '#arc_toolbar_report .video-toolbar-right .video-tool-more' },
+      { selector: '.arc_toolbar_report .video-toolbar-right .video-tool-more' },
+      { selector: '.video-toolbar-right .video-tool-more' },
+      { selector: '#arc_toolbar_report .video-toolbar-right [class*="tool-more"]' },
+      { selector: '.arc_toolbar_report .video-toolbar-right [class*="tool-more"]' },
+      { selector: '.video-toolbar-right [class*="tool-more"]' },
+      { selector: '#arc_toolbar_report .video-toolbar-right > *:last-child', requireVisible: true },
+      { selector: '.arc_toolbar_report .video-toolbar-right > *:last-child', requireVisible: true },
+      { selector: '.video-toolbar-right > *:last-child', requireVisible: true },
+      { selector: '[class*="toolbar-right"] > *:last-child', requireVisible: true },
+    ];
+
+    for (const candidate of candidates) {
+      const element = document.querySelector(candidate.selector);
+      if (
+        element instanceof Element &&
+        !element.closest(`.${SCRIPT_PREFIX}-video-button-wrap`) &&
+        (!candidate.requireVisible || isElementVisible(element))
+      ) {
+        return element;
+      }
+    }
+
+    return null;
   }
 
   function enhanceWatchlaterList() {
     if (!isWatchlaterPage()) {
       return;
+    }
+
+    const root = getWatchlaterRoot();
+    if (!root) {
+      if (watchlaterRootRetryCount < 30) {
+        watchlaterRootRetryCount += 1;
+        scheduleEnhance(Math.min(3000, 500 + watchlaterRootRetryCount * 100));
+      }
+      return;
+    }
+
+    watchlaterRootRetryCount = 0;
+    if (observerRoot !== root) {
+      observeDom();
     }
 
     cleanupMisplacedWatchlaterButtons();
@@ -487,7 +869,9 @@
         return;
       }
 
-      if (hasWatchlaterButton(card, identity)) {
+      const existingButton = findWatchlaterButton(card);
+      if (existingButton) {
+        refreshWatchlaterButtonIdentity(existingButton, identity);
         return;
       }
 
@@ -530,11 +914,13 @@
     const titleLink =
       card.querySelector('.bili-video-card__title a[href], .video-card__right a.title[href], a.title[href]') ||
       links.find(link => normalizeText(link.textContent || '').length > 4);
-    const identityLink =
-      links.find(link => {
-        const identity = extractVideoIdentityFromElement(link);
-        return identity.bvid || identity.aid;
-      }) || titleLink;
+    const titleIdentity = extractVideoIdentityFromElement(titleLink);
+    const identityLink = titleIdentity.bvid || titleIdentity.aid
+      ? titleLink
+      : links.find(link => {
+          const identity = extractVideoIdentityFromElement(link);
+          return identity.bvid || identity.aid;
+        });
     const identity = extractVideoIdentityFromElement(identityLink || card);
     const title = normalizeText(titleLink?.getAttribute('title') || titleLink?.textContent || identity.title || '');
 
@@ -593,22 +979,95 @@
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `${SCRIPT_PREFIX}-watchlater-button`;
-    if (normalized.bvid) {
-      button.dataset.bvid = normalized.bvid;
-    }
-    if (normalized.aid) {
-      button.dataset.aid = String(normalized.aid);
-    }
-    button.dataset.videoKey = getIdentityKey(normalized);
+    applyWatchlaterButtonIdentity(button, normalized);
     button.title = '复制字幕';
     button.setAttribute('aria-label', '复制字幕');
     button.innerHTML = BUTTON_ICON;
     button.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
-      copyVideoIdentitySubtitles(normalized, button);
+      const context = createCopyContext('watchlater-button', button);
+      const identity = resolveWatchlaterButtonIdentity(button, context);
+      copyVideoIdentitySubtitles(identity, button, context);
     });
     return button;
+  }
+
+  function findWatchlaterButton(item) {
+    return item.querySelector(`.${SCRIPT_PREFIX}-watchlater-button`);
+  }
+
+  function refreshWatchlaterButtonIdentity(button, identity) {
+    const next = normalizeVideoIdentity(identity);
+    const previousKey = button.dataset.videoKey || '';
+    const nextKey = getIdentityKey(next);
+
+    applyWatchlaterButtonIdentity(button, next);
+
+    if (previousKey && nextKey && previousKey !== nextKey) {
+      logDebug('watchlater button identity refreshed', {
+        previousKey,
+        next: summarizeIdentity(next),
+      });
+    }
+  }
+
+  function resolveWatchlaterButtonIdentity(button, context) {
+    const stored = getWatchlaterButtonStoredIdentity(button);
+    const card = findWatchlaterCard(button) || button.closest(WATCHLATER_ITEM_SELECTOR);
+    const current = card ? extractVideoIdentityFromCard(card) : null;
+
+    if (current?.bvid || current?.aid) {
+      const storedKey = getIdentityKey(stored);
+      const currentKey = getIdentityKey(current);
+      if (storedKey && currentKey && storedKey !== currentKey) {
+        logWarn('watchlater button stored identity mismatch, using current card identity', {
+          stored: summarizeIdentity(stored),
+          current: summarizeIdentity(current),
+        });
+      }
+      applyWatchlaterButtonIdentity(button, current);
+      traceCopy(context, 'watchlater button identity resolved', {
+        stored: summarizeIdentity(stored),
+        current: summarizeIdentity(current),
+        used: summarizeIdentity(current),
+        card: describeWatchlaterCardForDiagnostics(card),
+      });
+      return current;
+    }
+
+    traceCopy(context, 'watchlater button identity resolved from stored data', {
+      stored: summarizeIdentity(stored),
+      card: describeWatchlaterCardForDiagnostics(card),
+    });
+    return stored;
+  }
+
+  function getWatchlaterButtonStoredIdentity(button) {
+    return normalizeVideoIdentity({
+      bvid: button?.dataset?.bvid || '',
+      aid: button?.dataset?.aid || 0,
+      cid: button?.dataset?.cid || 0,
+      title: button?.dataset?.videoTitle || '',
+    });
+  }
+
+  function applyWatchlaterButtonIdentity(button, identity) {
+    const normalized = normalizeVideoIdentity(identity);
+    setDatasetValue(button, 'bvid', normalized.bvid);
+    setDatasetValue(button, 'aid', normalized.aid ? String(normalized.aid) : '');
+    setDatasetValue(button, 'cid', normalized.cid ? String(normalized.cid) : '');
+    setDatasetValue(button, 'videoTitle', normalized.title);
+    setDatasetValue(button, 'videoKey', getIdentityKey(normalized));
+  }
+
+  function setDatasetValue(element, key, value) {
+    const text = String(value || '').trim();
+    if (text) {
+      element.dataset[key] = text;
+      return;
+    }
+    delete element.dataset[key];
   }
 
   function cleanupMisplacedWatchlaterButtons() {
@@ -699,6 +1158,7 @@
       cid: Number(source?.cid || 0),
       title: String(source?.title || '').trim(),
       subtitles: Array.isArray(source?.subtitles) ? source.subtitles : [],
+      subtitlesTrusted: Boolean(source?.subtitlesTrusted),
     };
   }
 
@@ -733,30 +1193,6 @@
     });
   }
 
-  function collectWatchlaterItemCandidates() {
-    const root = getWatchlaterRoot();
-    if (!root) {
-      return [];
-    }
-
-    return Array.from(root.querySelectorAll(WATCHLATER_ITEM_SELECTOR)).filter(element => {
-      if (!(element instanceof Element)) {
-        return false;
-      }
-      if (element.closest(`.${SCRIPT_PREFIX}-toast`)) {
-        return false;
-      }
-      if (!isElementVisible(element)) {
-        return false;
-      }
-      return Boolean(
-        element.querySelector('a[href], button, [class*="delete"], [class*="remove"], [class*="trash"]') ||
-          extractBvid(element.innerHTML || '') ||
-          extractAid(element.innerHTML || '')
-      );
-    });
-  }
-
   function maybeLogWatchlaterScan(label, payload) {
     if (!isDebugEnabled()) {
       return;
@@ -769,63 +1205,7 @@
     }
 
     lastWatchlaterScanLogAt = now;
-    logDebug(`watchlater ${label}`, {
-      ...payload,
-      itemCandidates: collectWatchlaterItemCandidates().length,
-    });
-  }
-
-  function collectWatchlaterDeleteControls() {
-    const root = getWatchlaterRoot();
-    if (!root) {
-      return [];
-    }
-    const controls = [];
-    const seen = new Set();
-    const candidates = Array.from(root.querySelectorAll(WATCHLATER_DELETE_SELECTOR));
-
-    candidates.forEach(candidate => {
-      const control = normalizeClickableControl(candidate);
-      if (!(control instanceof Element) || seen.has(control) || !isElementVisible(control)) {
-        return;
-      }
-      if (control.closest(`.${SCRIPT_PREFIX}-watchlater-button, .${SCRIPT_PREFIX}-toast`)) {
-        return;
-      }
-
-      const signal = getElementSignal(control);
-      if (!/删除|移除|移出|trash|delete|remove/i.test(signal)) {
-        return;
-      }
-
-      seen.add(control);
-      controls.push(control);
-    });
-
-    return controls.sort((a, b) => {
-      if (a === b) {
-        return 0;
-      }
-      return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-    });
-  }
-
-  function findLikelyItemFromControl(control) {
-    const closest = findWatchlaterCard(control) || control.closest(WATCHLATER_ITEM_SELECTOR);
-    if (closest) {
-      return closest;
-    }
-
-    let current = control;
-    for (let depth = 0; depth < 7 && current?.parentElement; depth += 1) {
-      current = current.parentElement;
-      const text = normalizeText(current.textContent || '');
-      if (text.length > 8 && text.length < 1200 && current.querySelector('button, a, svg')) {
-        return current;
-      }
-    }
-
-    return control.parentElement;
+    logDebug(`watchlater ${label}`, payload);
   }
 
   function findDeleteControl(item) {
@@ -904,26 +1284,37 @@
       return;
     }
 
+    const context = createCopyContext('current-page', button);
     await runCopy(async () => {
-      const identity = await getCurrentVideoIdentity();
-      return copyVideoSubtitles(identity);
-    }, button);
+      const identity = await getCurrentVideoIdentity(context);
+      traceCopy(context, 'current page identity resolved', {
+        identity: summarizeIdentity(identity),
+      });
+      return copyVideoSubtitles(identity, context);
+    }, button, context);
   }
 
-  async function copyVideoIdentitySubtitles(identity, button) {
+  async function copyVideoIdentitySubtitles(identity, button, context = createCopyContext('explicit-video', button, identity)) {
     await runCopy(async () => {
-      return copyVideoSubtitles(identity);
-    }, button);
+      traceCopy(context, 'explicit identity received', {
+        identity: summarizeIdentity(identity),
+      });
+      return copyVideoSubtitles(identity, context);
+    }, button, context);
   }
 
-  async function runCopy(task, button) {
+  async function runCopy(task, button, context) {
     if (activeCopy) {
+      traceCopy(context, 'copy blocked by active copy');
       showToast('正在复制上一条字幕，请稍候。');
       return activeCopy;
     }
 
     setButtonState(button, 'loading');
     showToast('正在读取字幕...');
+    traceCopy(context, 'copy start', {
+      button: describeCopyButton(button),
+    });
     logDebug('copy start', {
       buttonClass: button?.className || '',
       href: location.href,
@@ -934,11 +1325,16 @@
       .then(result => {
         setButtonState(button, 'success');
         showToast(`已复制字幕：${result.title || result.bvid}（${result.lineCount} 行）`);
+        traceCopy(context, 'copy success', result);
         logDebug('copy success', result);
         return result;
       })
       .catch(error => {
         setButtonState(button, 'error');
+        traceCopy(context, 'copy failed', {
+          message: error?.message || String(error),
+          stack: String(error?.stack || '').slice(0, 1000),
+        });
         logWarn('copy failed', {
           message: error?.message || String(error),
           stack: error?.stack,
@@ -955,8 +1351,14 @@
     return activeCopy;
   }
 
-  async function copyVideoSubtitles(identity) {
-    identity = await ensureVideoIdentity(identity);
+  async function copyVideoSubtitles(identity, context) {
+    traceCopy(context, 'ensure identity input', {
+      identity: summarizeIdentity(identity),
+    });
+    identity = await ensureVideoIdentity(identity, context);
+    traceCopy(context, 'ensure identity output', {
+      identity: summarizeIdentity(identity),
+    });
     logDebug('copy identity resolved', summarizeIdentity(identity));
 
     if (!identity?.bvid && !identity?.aid) {
@@ -966,10 +1368,13 @@
       throw new Error('未识别到分 P 信息');
     }
 
-    const subtitle = await getBestSubtitle(identity);
+    const subtitle = await getBestSubtitle(identity, context);
+    traceCopy(context, 'subtitle selected', {
+      subtitle: summarizeSubtitle(subtitle),
+    });
     logDebug('subtitle selected', summarizeSubtitle(subtitle));
     const subtitleUrl = normalizeSubtitleUrl(subtitle.subtitle_url || subtitle.url);
-    const subtitlePayload = await requestJson(subtitleUrl);
+    const subtitlePayload = await requestJson(subtitleUrl, context);
     const body = extractSubtitleBody(subtitlePayload);
     if (!body.length) {
       throw new Error('字幕内容为空');
@@ -982,6 +1387,13 @@
       textLength: text.length,
       url: sanitizeUrl(subtitleUrl),
     });
+    traceCopy(context, 'subtitle body formatted', {
+      lineCount: body.length,
+      format: getCopyFormat(),
+      textLength: text.length,
+      url: sanitizeUrl(subtitleUrl),
+      firstLine: body[0]?.content || '',
+    });
     await writeClipboard(text);
 
     return {
@@ -991,32 +1403,57 @@
     };
   }
 
-  async function getCurrentVideoIdentity() {
+  async function getCurrentVideoIdentity(context) {
     const initial = getInitialState();
     const url = new URL(location.href);
-    const bvid =
+    let bvid =
       extractBvid(location.href) ||
       extractBvid(document.querySelector('link[rel="canonical"]')?.href || '') ||
       initial?.bvid ||
       initial?.videoData?.bvid;
-    const p = Number(url.searchParams.get('p') || initial?.p || initial?.videoData?.p || 1);
-    const pages = initial?.videoData?.pages || initial?.pages || [];
-    const page = pages[Math.max(0, p - 1)] || pages[0];
-    let cid = Number(url.searchParams.get('cid') || initial?.cid || initial?.videoData?.cid || page?.cid || 0);
-    let aid = Number(url.searchParams.get('aid') || initial?.aid || initial?.videoData?.aid || 0);
-    let title = initial?.videoData?.title || document.title.replace(/_哔哩哔哩_bilibili$/, '').trim();
-    let subtitles = extractKnownSubtitles(initial);
+    const initialBvid = initial?.bvid || initial?.videoData?.bvid || '';
+    const initialAid = Number(initial?.aid || initial?.videoData?.aid || 0);
+    const urlAid = Number(url.searchParams.get('aid') || url.searchParams.get('oid') || extractAid(location.href) || 0);
+    const initialMatchesTarget =
+      (bvid && initialBvid && initialBvid === bvid) ||
+      (!bvid && urlAid && initialAid && initialAid === urlAid);
 
-    if ((!cid || !aid || !title) && bvid) {
-      const view = await getViewInfo({ bvid });
+    if (bvid && initialBvid && initialBvid !== bvid) {
+      traceCopy(context, 'initial state video mismatch', {
+        targetBvid: bvid,
+        initialBvid,
+      });
+      logWarn('initial state video mismatch, ignoring initial video fields', {
+        targetBvid: bvid,
+        initialBvid,
+      });
+    }
+
+    const p = Number(url.searchParams.get('p') || (initialMatchesTarget ? initial?.p || initial?.videoData?.p : 0) || 1);
+    const pages = initialMatchesTarget ? initial?.videoData?.pages || initial?.pages || [] : [];
+    const page = pages[Math.max(0, p - 1)] || pages[0];
+    let cid = Number(url.searchParams.get('cid') || (initialMatchesTarget ? initial?.cid || initial?.videoData?.cid || page?.cid : 0) || 0);
+    let aid = Number(url.searchParams.get('aid') || url.searchParams.get('oid') || (initialMatchesTarget ? initial?.aid || initial?.videoData?.aid : 0) || 0);
+    let title = initialMatchesTarget
+      ? initial?.videoData?.title || document.title.replace(/_哔哩哔哩_bilibili$/, '').trim()
+      : document.title.replace(/_哔哩哔哩_bilibili$/, '').trim();
+    let subtitles = initialMatchesTarget ? extractKnownSubtitles(initial) : [];
+    let subtitlesTrusted = initialMatchesTarget && subtitles.length > 0;
+
+    if ((!initialMatchesTarget || !cid || !aid || !title) && (bvid || urlAid)) {
+      const view = await getViewInfo(bvid ? { bvid } : { aid: urlAid }, context);
       const viewPage = view.pages?.[Math.max(0, p - 1)] || view.pages?.[0];
+      bvid = bvid || view.bvid || '';
       cid = cid || Number(viewPage?.cid || view.cid || 0);
       aid = aid || Number(view.aid || 0);
       title = title || view.title;
-      subtitles = subtitles.length ? subtitles : extractKnownSubtitles(view);
+      if (!subtitles.length) {
+        subtitles = extractKnownSubtitles(view);
+        subtitlesTrusted = subtitles.length > 0;
+      }
     }
 
-    return { bvid, aid, cid, title, subtitles };
+    return { bvid, aid, cid, title, subtitles, subtitlesTrusted };
   }
 
   async function getVideoIdentityByBvid(bvid) {
@@ -1028,27 +1465,31 @@
       cid: Number(firstPage?.cid || view.cid || 0),
       title: view.title || bvid,
       subtitles: extractKnownSubtitles(view),
+      subtitlesTrusted: extractKnownSubtitles(view).length > 0,
     };
   }
 
-  async function ensureVideoIdentity(identity) {
+  async function ensureVideoIdentity(identity, context) {
     const normalized = normalizeVideoIdentity(identity);
     if (normalized.cid && (normalized.bvid || normalized.aid)) {
       return normalized;
     }
 
-    const view = await getViewInfo(normalized);
+    const view = await getViewInfo(normalized, context);
     const firstPage = view.pages?.[0];
+    const viewSubtitles = extractKnownSubtitles(view);
+    const subtitles = normalized.subtitles?.length ? normalized.subtitles : viewSubtitles;
     return {
       bvid: view.bvid || normalized.bvid,
       aid: Number(view.aid || normalized.aid || 0),
       cid: Number(normalized.cid || firstPage?.cid || view.cid || 0),
       title: normalized.title || view.title || normalized.bvid || `av${normalized.aid}`,
-      subtitles: normalized.subtitles?.length ? normalized.subtitles : extractKnownSubtitles(view),
+      subtitles,
+      subtitlesTrusted: normalized.subtitlesTrusted || (!normalized.subtitles?.length && viewSubtitles.length > 0),
     };
   }
 
-  async function getViewInfo(identity) {
+  async function getViewInfo(identity, context) {
     const normalized = normalizeVideoIdentity(identity);
     const params = new URLSearchParams();
     if (normalized.bvid) {
@@ -1064,7 +1505,7 @@
       identity: summarizeIdentity(normalized),
       url: sanitizeUrl(url),
     });
-    const json = await requestBilibiliApi(url);
+    const json = await requestBilibiliApi(url, context);
     if (!json.data) {
       throw new Error('无法读取视频信息');
     }
@@ -1074,56 +1515,146 @@
       pages: json.data.pages?.length || 0,
       subtitles: extractKnownSubtitles(json.data).length,
     });
+    traceCopy(context, 'view info response', {
+      bvid: json.data.bvid,
+      aid: json.data.aid,
+      pages: json.data.pages?.length || 0,
+      firstCid: json.data.pages?.[0]?.cid || json.data.cid || 0,
+      subtitles: extractKnownSubtitles(json.data).length,
+    });
     return json.data;
   }
 
-  async function getBestSubtitle(identity) {
-    const knownSubtitles = (identity.subtitles || []).filter(hasSubtitleUrl);
-    if (knownSubtitles.length) {
-      return chooseSubtitle(knownSubtitles);
-    }
+  async function getBestSubtitle(identity, context) {
+    const knownSubtitles = identity.subtitlesTrusted ? (identity.subtitles || []).filter(hasSubtitleUrl) : [];
 
-    const queries = [];
     const playerParams = new URLSearchParams({ cid: String(identity.cid) });
     if (identity.bvid) {
       playerParams.set('bvid', identity.bvid);
-    } else if (identity.aid) {
+    }
+    if (identity.aid) {
       playerParams.set('aid', String(identity.aid));
     }
 
-    queries.push(`${API_BASE}/x/player/wbi/v2?${playerParams.toString()}`);
-    queries.push(`${API_BASE}/x/player/v2?${playerParams.toString()}`);
+    const primaryQuery = `${API_BASE}/x/player/wbi/v2?${playerParams.toString()}`;
+    const fallbackQuery = `${API_BASE}/x/player/v2?${playerParams.toString()}`;
 
-    let lastError = null;
-    for (const query of queries) {
-      try {
-        logDebug('subtitle track request', {
-          identity: summarizeIdentity(identity),
-          url: sanitizeUrl(query),
-        });
-        const json = await requestBilibiliApi(query);
-        const subtitles = (json.data?.subtitle?.subtitles || json.data?.subtitle?.list || json.data?.subtitles || []).filter(hasSubtitleUrl);
-        logDebug('subtitle track response', {
-          url: sanitizeUrl(query),
-          trackCount: subtitles.length,
-          rawTrackCount: json.data?.subtitle?.subtitles?.length || json.data?.subtitle?.list?.length || json.data?.subtitles?.length || 0,
-          needLogin: Boolean(json.data?.need_login_subtitle),
-        });
-        if (subtitles.length) {
-          return chooseSubtitle(subtitles);
-        }
-        if (json.data?.need_login_subtitle) {
-          lastError = new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
-        }
-      } catch (error) {
-        lastError = error;
+    try {
+      const primaryResult = await requestSubtitleTrack(primaryQuery, identity, context, 'primary');
+      if (primaryResult.subtitles.length) {
+        return chooseSubtitle(primaryResult.subtitles);
       }
+      if (primaryResult.needLogin) {
+        throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
+      }
+
+      traceCopy(context, 'primary subtitle track empty, skip legacy fallback', {
+        identity: summarizeIdentity(identity),
+        url: sanitizeUrl(primaryQuery),
+      });
+      throw new Error('此视频没有可复制的字幕轨道');
+    } catch (primaryError) {
+      if (/没有可复制的字幕轨道|字幕接口要求登录/.test(primaryError?.message || '')) {
+        throw primaryError;
+      }
+
+      traceCopy(context, 'primary subtitle track failed, try legacy fallback', {
+        url: sanitizeUrl(primaryQuery),
+        message: primaryError?.message || String(primaryError),
+      });
     }
 
-    if (lastError) {
-      throw lastError;
+    try {
+      const fallbackResult = await requestSubtitleTrack(fallbackQuery, identity, context, 'legacy-fallback');
+      if (fallbackResult.subtitles.length) {
+        return chooseSubtitle(fallbackResult.subtitles);
+      }
+      if (fallbackResult.needLogin) {
+        throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
+      }
+    } catch (fallbackError) {
+      const knownSubtitle = chooseTrustedKnownSubtitle(identity, knownSubtitles, context);
+      if (knownSubtitle) {
+        return knownSubtitle;
+      }
+
+      throw fallbackError;
     }
+
+    const knownSubtitle = chooseTrustedKnownSubtitle(identity, knownSubtitles, context);
+    if (knownSubtitle) {
+      return knownSubtitle;
+    }
+
     throw new Error('此视频没有可复制的字幕轨道');
+  }
+
+  async function requestSubtitleTrack(query, identity, context, source) {
+    logDebug('subtitle track request', {
+      source,
+      identity: summarizeIdentity(identity),
+      url: sanitizeUrl(query),
+    });
+    traceCopy(context, 'subtitle track request', {
+      source,
+      identity: summarizeIdentity(identity),
+      url: sanitizeUrl(query),
+    });
+
+    try {
+      const json = await requestBilibiliApi(query, context);
+      const subtitles = (json.data?.subtitle?.subtitles || json.data?.subtitle?.list || json.data?.subtitles || []).filter(hasSubtitleUrl);
+      const result = {
+        source,
+        url: sanitizeUrl(query),
+        subtitles,
+        trackCount: subtitles.length,
+        rawTrackCount: json.data?.subtitle?.subtitles?.length || json.data?.subtitle?.list?.length || json.data?.subtitles?.length || 0,
+        needLogin: Boolean(json.data?.need_login_subtitle),
+      };
+
+      logDebug('subtitle track response', {
+        source: result.source,
+        url: result.url,
+        trackCount: result.trackCount,
+        rawTrackCount: result.rawTrackCount,
+        needLogin: result.needLogin,
+      });
+      traceCopy(context, 'subtitle track response', {
+        source: result.source,
+        url: result.url,
+        trackCount: result.trackCount,
+        rawTrackCount: result.rawTrackCount,
+        needLogin: result.needLogin,
+        tracks: summarizeSubtitleTracks(subtitles),
+      });
+
+      return result;
+    } catch (error) {
+      traceCopy(context, 'subtitle track request failed', {
+        source,
+        url: sanitizeUrl(query),
+        message: error?.message || String(error),
+      });
+      throw error;
+    }
+  }
+
+  function chooseTrustedKnownSubtitle(identity, knownSubtitles, context) {
+    if (knownSubtitles.length) {
+      logDebug('trusted known subtitle fallback selected', {
+        identity: summarizeIdentity(identity),
+        trackCount: knownSubtitles.length,
+      });
+      traceCopy(context, 'trusted known subtitle fallback selected', {
+        identity: summarizeIdentity(identity),
+        trackCount: knownSubtitles.length,
+        tracks: summarizeSubtitleTracks(knownSubtitles),
+      });
+      return chooseSubtitle(knownSubtitles);
+    }
+
+    return null;
   }
 
   function extractKnownSubtitles(source) {
@@ -1211,7 +1742,12 @@
         previous = content;
       }
     });
-    return lines.join('\n');
+    return lines.join(getPlainSubtitleDelimiter(lines));
+  }
+
+  function getPlainSubtitleDelimiter(lines) {
+    const text = lines.join('');
+    return /[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ';
   }
 
   function formatSrtTime(seconds) {
@@ -1227,9 +1763,14 @@
     return String(value).padStart(2, '0');
   }
 
-  async function requestBilibiliApi(url) {
-    const json = await requestJson(url);
+  async function requestBilibiliApi(url, context) {
+    const json = await requestJson(url, context);
     logDebug('bilibili api response code', {
+      url: sanitizeUrl(url),
+      code: json.code,
+      message: json.message,
+    });
+    traceCopy(context, 'bilibili api response code', {
       url: sanitizeUrl(url),
       code: json.code,
       message: json.message,
@@ -1240,9 +1781,13 @@
     return json;
   }
 
-  async function requestJson(url) {
+  async function requestJson(url, context) {
     const normalizedUrl = normalizeSubtitleUrl(url);
     logDebug('request start', {
+      url: sanitizeUrl(normalizedUrl),
+      mode: 'fetch',
+    });
+    traceCopy(context, 'request start', {
       url: sanitizeUrl(normalizedUrl),
       mode: 'fetch',
     });
@@ -1257,6 +1802,11 @@
         status: response.status,
         ok: response.ok,
       });
+      traceCopy(context, 'fetch response', {
+        url: sanitizeUrl(normalizedUrl),
+        status: response.status,
+        ok: response.ok,
+      });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -1266,14 +1816,18 @@
         url: sanitizeUrl(normalizedUrl),
         message: fetchError?.message || String(fetchError),
       });
+      traceCopy(context, 'fetch failed, fallback to GM_xmlhttpRequest', {
+        url: sanitizeUrl(normalizedUrl),
+        message: fetchError?.message || String(fetchError),
+      });
       if (typeof GM_xmlhttpRequest !== 'function') {
         throw fetchError;
       }
-      return gmRequestJson(normalizedUrl);
+      return gmRequestJson(normalizedUrl, context);
     }
   }
 
-  function gmRequestJson(url) {
+  function gmRequestJson(url, context) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: 'GET',
@@ -1286,6 +1840,13 @@
         },
         onload: response => {
           logDebug('GM_xmlhttpRequest response', {
+            url: sanitizeUrl(url),
+            status: response.status,
+            finalUrl: sanitizeUrl(response.finalUrl || url),
+            responseType: typeof response.response,
+            textLength: response.responseText?.length || 0,
+          });
+          traceCopy(context, 'GM_xmlhttpRequest response', {
             url: sanitizeUrl(url),
             status: response.status,
             finalUrl: sanitizeUrl(response.finalUrl || url),
@@ -1315,10 +1876,17 @@
             error: response?.error,
             finalUrl: sanitizeUrl(response?.finalUrl || url),
           });
+          traceCopy(context, 'GM_xmlhttpRequest failed', {
+            url: sanitizeUrl(url),
+            status: response?.status,
+            error: response?.error,
+            finalUrl: sanitizeUrl(response?.finalUrl || url),
+          });
           reject(new Error(`网络请求失败：${sanitizeUrl(url)}${response?.status ? ` HTTP ${response.status}` : ''}`));
         },
         ontimeout: () => {
           logWarn('GM_xmlhttpRequest timeout', { url: sanitizeUrl(url) });
+          traceCopy(context, 'GM_xmlhttpRequest timeout', { url: sanitizeUrl(url) });
           reject(new Error(`网络请求超时：${sanitizeUrl(url)}`));
         },
       });
@@ -1362,10 +1930,7 @@
     button.disabled = state === 'loading';
 
     if (button.classList.contains(`${SCRIPT_PREFIX}-video-button`)) {
-      const label = button.querySelector('span');
-      if (label) {
-        label.textContent = state === 'loading' ? '复制中' : state === 'success' ? '已复制' : state === 'error' ? '复制失败' : '复制字幕';
-      }
+      updateVideoButtonDisplay(button);
     }
 
     if (button.classList.contains(`${SCRIPT_PREFIX}-watchlater-button`)) {
@@ -1389,23 +1954,56 @@
     }, 2400);
   }
 
-  function updateVideoButtonTitle() {
-    const button = document.querySelector(`.${SCRIPT_PREFIX}-video-button`);
+  function updateVideoButtonDisplay(button = document.querySelector(`.${SCRIPT_PREFIX}-video-button`)) {
     if (!button) {
       return;
     }
 
+    const mode = getVideoButtonMode();
+    const state = button.dataset.state || 'idle';
+    const label = button.querySelector(`.${SCRIPT_PREFIX}-video-button-label`);
+    if (label) {
+      label.textContent = getVideoButtonStateLabel(state);
+      label.hidden = mode === 'icon';
+    }
+
+    const wrapper = button.closest(`.${SCRIPT_PREFIX}-video-button-wrap`);
+    wrapper?.classList.toggle(`${SCRIPT_PREFIX}-video-button-wrap--icon`, mode === 'icon');
+    button.dataset.mode = mode;
+
     const shortcut = getShortcut();
-    button.title = shortcut ? `复制字幕（${shortcut}）` : '复制字幕';
+    const title = state === 'idle'
+      ? shortcut
+        ? `复制字幕（${formatShortcutForDisplay(shortcut)}）`
+        : '复制字幕'
+      : getVideoButtonStateLabel(state);
+    button.title = title;
     button.setAttribute('aria-label', button.title);
+  }
+
+  function getVideoButtonStateLabel(state) {
+    return {
+      loading: '复制中',
+      success: '已复制',
+      error: '复制失败',
+      idle: '复制字幕',
+    }[state] || '复制字幕';
   }
 
   function isVideoLikePage() {
     return Boolean(
       extractBvid(location.href) ||
         /\/video\//.test(location.pathname) ||
-        (/\/list\/watchlater/.test(location.pathname) && new URLSearchParams(location.search).has('bvid')) ||
-        (/\/medialist\/play\/watchlater/.test(location.pathname) && new URLSearchParams(location.search).has('bvid'))
+        isWatchlaterPlaybackPage()
+    );
+  }
+
+  function isWatchlaterPlaybackPage() {
+    const path = location.pathname.replace(/\/+$/, '');
+    const searchParams = new URLSearchParams(location.search);
+    return (
+      (/\/list\/watchlater/.test(path) || /\/medialist\/play\/watchlater/.test(path)) &&
+      hasPlayableVideoSearchParams(searchParams)
     );
   }
 
@@ -1414,7 +2012,7 @@
     const hash = location.hash || '';
     const searchParams = new URLSearchParams(location.search);
 
-    if (searchParams.has('bvid')) {
+    if (hasPlayableVideoSearchParams(searchParams)) {
       return false;
     }
 
@@ -1422,8 +2020,12 @@
       path === '/watchlater' ||
       path === '/watchlater/list' ||
       (/\/watchlater/.test(path) && /\/list/.test(hash)) ||
-      (/\/list\/watchlater/.test(path) && !searchParams.has('bvid'))
+      (/\/list\/watchlater/.test(path) && !hasPlayableVideoSearchParams(searchParams))
     );
+  }
+
+  function hasPlayableVideoSearchParams(searchParams) {
+    return ['bvid', 'aid', 'oid'].some(key => searchParams.has(key));
   }
 
   function getWatchlaterRoot() {
@@ -1467,6 +2069,7 @@
       cid: normalized.cid || 0,
       title: normalized.title || '',
       subtitles: normalized.subtitles?.length || 0,
+      subtitlesTrusted: Boolean(normalized.subtitlesTrusted),
     };
   }
 
@@ -1476,6 +2079,124 @@
       lanDoc: subtitle?.lan_doc || '',
       id: subtitle?.id || subtitle?.id_str || '',
       url: sanitizeUrl(subtitle?.subtitle_url || subtitle?.url || ''),
+    };
+  }
+
+  function summarizeSubtitleTracks(subtitles) {
+    return (Array.isArray(subtitles) ? subtitles : [])
+      .slice(0, 8)
+      .map(summarizeSubtitle);
+  }
+
+  function createCopyContext(source, button, initialIdentity) {
+    const context = {
+      id: copySequence += 1,
+      source,
+    };
+    traceCopy(context, 'context created', {
+      source,
+      button: describeCopyButton(button),
+      initialIdentity: initialIdentity ? summarizeIdentity(initialIdentity) : null,
+    });
+    return context;
+  }
+
+  function traceCopy(context, event, payload) {
+    if (!context || !isDebugEnabled()) {
+      return;
+    }
+
+    const entry = {
+      id: context.id,
+      source: context.source,
+      event,
+      at: new Date().toISOString(),
+      href: sanitizeUrl(location.href),
+      payload: normalizeDiagnosticValue(payload || {}),
+    };
+
+    copyDiagnostics.push(entry);
+    if (copyDiagnostics.length > COPY_DIAGNOSTIC_LIMIT) {
+      copyDiagnostics.splice(0, copyDiagnostics.length - COPY_DIAGNOSTIC_LIMIT);
+    }
+
+  }
+
+  function normalizeDiagnosticValue(value, depth = 0) {
+    if (value === null || value === undefined) {
+      return value;
+    }
+    if (typeof value === 'string') {
+      return value.length > 800 ? `${value.slice(0, 800)}...` : value;
+    }
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      return value;
+    }
+    if (value instanceof Error) {
+      return {
+        message: value.message,
+        stack: String(value.stack || '').slice(0, 1000),
+      };
+    }
+    if (value instanceof Element) {
+      return describeDiagnosticElement(value);
+    }
+    if (depth >= 4) {
+      return '[depth-limit]';
+    }
+    if (Array.isArray(value)) {
+      return value.slice(0, 20).map(item => normalizeDiagnosticValue(item, depth + 1));
+    }
+    if (typeof value === 'object') {
+      const output = {};
+      Object.entries(value)
+        .slice(0, 40)
+        .forEach(([key, item]) => {
+          output[key] = normalizeDiagnosticValue(item, depth + 1);
+        });
+      return output;
+    }
+    return String(value);
+  }
+
+  function describeCopyButton(button) {
+    if (!(button instanceof Element)) {
+      return null;
+    }
+
+    return {
+      path: getElementPath(button),
+      className: normalizeText(String(button.className || '')).slice(0, 160),
+      title: button.getAttribute('title') || '',
+      ariaLabel: button.getAttribute('aria-label') || '',
+      state: button.dataset?.state || '',
+      dataset: {
+        bvid: button.dataset?.bvid || '',
+        aid: button.dataset?.aid || '',
+        cid: button.dataset?.cid || '',
+        videoKey: button.dataset?.videoKey || '',
+        videoTitle: button.dataset?.videoTitle || '',
+      },
+    };
+  }
+
+  function describeWatchlaterCardForDiagnostics(card) {
+    if (!(card instanceof Element)) {
+      return null;
+    }
+
+    return {
+      path: getElementPath(card),
+      className: normalizeText(String(card.className || '')).slice(0, 160),
+      text: normalizeText(card.textContent || '').slice(0, 220),
+      links: Array.from(card.querySelectorAll('a[href]'))
+        .slice(0, 8)
+        .map(link => ({
+          text: normalizeText(link.textContent || '').slice(0, 120),
+          title: link.getAttribute('title') || '',
+          href: sanitizeUrl(link.href),
+          identity: summarizeIdentity(extractVideoIdentityFromElement(link)),
+        })),
     };
   }
 
@@ -1502,116 +2223,30 @@
   }
 
   function logDebug(message, payload) {
-    if (!isDebugEnabled()) {
-      return;
-    }
-    if (payload === undefined) {
-      console.debug(`[BWCC] ${message}`);
-      return;
-    }
-    console.debug(`[BWCC] ${message}`, payload);
+    void message;
+    void payload;
   }
 
   function logWarn(message, payload) {
-    if (!isDebugEnabled()) {
-      return;
-    }
-    if (payload === undefined) {
-      console.warn(`[BWCC] ${message}`);
-      return;
-    }
-    console.warn(`[BWCC] ${message}`, payload);
+    void message;
+    void payload;
   }
 
-  function dumpDebugSnapshot() {
-    const anchors = Array.from(document.querySelectorAll('a[href]'));
-    const videoAnchors = anchors
-      .filter(anchor => /BV|\/video\/av|bvid=|aid=|oid=|watchlater/i.test(anchor.href))
-      .slice(0, 80)
-      .map(anchor => ({
-        text: normalizeText(anchor.textContent).slice(0, 80),
-        href: sanitizeUrl(anchor.href),
-        identity: summarizeIdentity(extractVideoIdentityFromElement(anchor)),
-      }));
-
-    console.group('[BWCC] debug snapshot');
-    console.log('href:', location.href);
-    console.log('isVideoLikePage:', isVideoLikePage());
-    console.log('isWatchlaterPage:', isWatchlaterPage());
-    console.log('settings:', {
-      shortcut: getShortcut(),
-      language: getPreferredLanguage(),
-      format: getCopyFormat(),
-      debug: isDebugEnabled(),
-    });
-    console.log('__INITIAL_STATE__ keys:', Object.keys(getInitialState() || {}));
-    console.log('anchors:', anchors.length);
-    console.log('video-like anchors:', videoAnchors);
-    console.log('watchlater delete controls:', collectWatchlaterDeleteControls().map(element => ({
-      className: String(element.className || ''),
-      title: element.getAttribute('title') || '',
-      ariaLabel: element.getAttribute('aria-label') || '',
-      text: normalizeText(element.textContent).slice(0, 80),
-      signal: getElementSignal(element).slice(0, 180),
-    })).slice(0, 80));
-    console.log('watchlater item candidates:', collectWatchlaterItemCandidates().map(element => ({
-      className: String(element.className || ''),
-      text: normalizeText(element.textContent).slice(0, 120),
-      identity: summarizeIdentity(extractVideoIdentityFromElement(element)),
-      hasDelete: Boolean(findDeleteControl(element)),
-      hasButton: Boolean(element.querySelector(`.${SCRIPT_PREFIX}-watchlater-button`)),
-    })).slice(0, 80));
-    console.groupEnd();
-  }
-
-  async function copyWatchlaterLocatorReport() {
-    showToast('正在收集稍后再看定位信息...');
-
+  async function copyRecentCopyDiagnostics() {
     const report = {
-      version: '0.1.7',
+      version: '0.1.22',
+      generatedAt: new Date().toISOString(),
       href: location.href,
       title: document.title,
-      isWatchlaterPage: isWatchlaterPage(),
-      viewport: {
-        width: window.innerWidth,
-        height: window.innerHeight,
-        scrollX: window.scrollX,
-        scrollY: window.scrollY,
-      },
-      existingButtons: Array.from(document.querySelectorAll(`.${SCRIPT_PREFIX}-watchlater-button`))
-        .slice(0, 50)
-        .map(describeElement),
-      videoAnchors: Array.from(document.querySelectorAll('a[href]'))
-        .filter(anchor => /BV|\/video\/av|bvid=|aid=|oid=|watchlater/i.test(anchor.href))
-        .slice(0, 80)
-        .map(anchor => ({
-          ...describeElement(anchor),
-          href: sanitizeUrl(anchor.href),
-          identity: summarizeIdentity(extractVideoIdentityFromElement(anchor)),
-        })),
-      deleteControls: collectWatchlaterDeleteControls()
-        .slice(0, 80)
-        .map(element => ({
-          ...describeElement(element),
-          likelyItem: describeElement(findLikelyItemFromControl(element)),
-        })),
-      itemCandidates: collectWatchlaterItemCandidates()
-        .slice(0, 80)
-        .map(element => ({
-          ...describeElement(element),
-          identity: summarizeIdentity(extractVideoIdentityFromElement(element)),
-          hasDelete: Boolean(findDeleteControl(element)),
-          hasButton: Boolean(element.querySelector(`.${SCRIPT_PREFIX}-watchlater-button`)),
-        })),
+      debugRecording: isDebugEnabled(),
+      entries: copyDiagnostics.slice(),
     };
 
-    const text = JSON.stringify(report, null, 2);
-    await writeClipboard(text);
-    console.log('[BWCC] watchlater locator report copied', report);
-    showToast('已复制定位信息，直接粘贴给我即可。');
+    await writeClipboard(JSON.stringify(report, null, 2));
+    showToast(`已复制 ${report.entries.length} 条调试信息`);
   }
 
-  function describeElement(element) {
+  function describeDiagnosticElement(element) {
     if (!(element instanceof Element)) {
       return null;
     }
@@ -1620,41 +2255,12 @@
       path: getElementPath(element),
       tag: element.tagName.toLowerCase(),
       id: element.id || '',
-      className: normalizeText(String(element.className || '')).slice(0, 220),
+      className: normalizeText(String(element.className || '')).slice(0, 160),
       title: element.getAttribute('title') || '',
       ariaLabel: element.getAttribute('aria-label') || '',
       href: element instanceof HTMLAnchorElement ? sanitizeUrl(element.href) : '',
-      text: normalizeText(element.textContent || '').slice(0, 220),
-      signal: getElementSignal(element).slice(0, 260),
-      rect: getElementRect(element),
-      ancestors: getAncestorChain(element),
+      text: normalizeText(element.textContent || '').slice(0, 160),
     };
-  }
-
-  function getElementRect(element) {
-    const rect = element.getBoundingClientRect();
-    return {
-      x: Math.round(rect.x),
-      y: Math.round(rect.y),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-    };
-  }
-
-  function getAncestorChain(element) {
-    const chain = [];
-    let current = element.parentElement;
-    for (let depth = 0; depth < 6 && current; depth += 1) {
-      chain.push({
-        tag: current.tagName.toLowerCase(),
-        id: current.id || '',
-        className: normalizeText(String(current.className || '')).slice(0, 180),
-        text: normalizeText(current.textContent || '').slice(0, 160),
-        rect: getElementRect(current),
-      });
-      current = current.parentElement;
-    }
-    return chain;
   }
 
   function getElementPath(element) {
@@ -1717,8 +2323,18 @@
     return url;
   }
 
+  function getDefaultShortcut() {
+    return isApplePlatform() ? 'Meta+Shift+V' : 'Ctrl+Shift+V';
+  }
+
+  function isApplePlatform() {
+    const platform = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '');
+    return /Mac|iPhone|iPad|iPod/i.test(platform);
+  }
+
   function getShortcut() {
-    return normalizeShortcutInput(getValue('shortcut', DEFAULT_SHORTCUT));
+    const shortcut = normalizeShortcutInput(getValue('shortcut', DEFAULT_SHORTCUT));
+    return hasShortcutPrimaryKey(shortcut) ? shortcut : '';
   }
 
   function getPreferredLanguage() {
@@ -1727,6 +2343,20 @@
 
   function getCopyFormat() {
     return String(getValue('format', DEFAULT_FORMAT) || DEFAULT_FORMAT).trim().toLowerCase();
+  }
+
+  function getVideoButtonMode() {
+    return normalizeVideoButtonMode(getValue('videoButtonMode', DEFAULT_VIDEO_BUTTON_MODE)) || DEFAULT_VIDEO_BUTTON_MODE;
+  }
+
+  function normalizeVideoButtonMode(input) {
+    const value = String(input || '').trim().toLowerCase();
+    const mode = { 1: 'full', 2: 'icon', 3: 'hidden' }[value] || value;
+    return VIDEO_BUTTON_MODES.includes(mode) ? mode : '';
+  }
+
+  function getVideoButtonModeLabel(mode) {
+    return VIDEO_BUTTON_MODE_LABELS[mode] || VIDEO_BUTTON_MODE_LABELS[DEFAULT_VIDEO_BUTTON_MODE];
   }
 
   function getValue(key, fallback) {
@@ -1762,6 +2392,39 @@
     }
   }
 
+  function formatShortcutForDisplay(shortcut) {
+    const normalized = normalizeShortcutInput(shortcut);
+    if (!normalized) {
+      return '';
+    }
+
+    const parts = normalized.split('+').filter(Boolean);
+    if (!isApplePlatform()) {
+      return parts.join('+');
+    }
+
+    const symbols = {
+      Ctrl: '⌃',
+      Alt: '⌥',
+      Shift: '⇧',
+      Meta: '⌘',
+      Space: 'Space',
+      ArrowUp: '↑',
+      ArrowDown: '↓',
+      ArrowLeft: '←',
+      ArrowRight: '→',
+      Enter: 'Return',
+      Escape: 'Esc',
+    };
+    return parts.map(part => symbols[part] || part).join('');
+  }
+
+  function hasShortcutPrimaryKey(shortcut) {
+    return normalizeShortcutInput(shortcut)
+      .split('+')
+      .some(part => part && !['Ctrl', 'Alt', 'Shift', 'Meta', 'OS'].includes(part));
+  }
+
   function normalizeKeyboardEvent(event) {
     const parts = [];
     if (event.ctrlKey) {
@@ -1778,7 +2441,7 @@
     }
 
     const key = normalizeEventKey(event);
-    if (!['Control', 'Alt', 'Shift', 'Meta'].includes(key)) {
+    if (!['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(key)) {
       parts.push(key);
     }
     return parts.join('+');
@@ -1790,7 +2453,13 @@
       return '';
     }
 
-    const parts = raw
+    const expanded = raw
+      .replace(/[⌃^]/g, 'Ctrl+')
+      .replace(/⌥/g, 'Alt+')
+      .replace(/⇧/g, 'Shift+')
+      .replace(/⌘/g, 'Meta+');
+
+    const parts = expanded
       .split('+')
       .map(part => part.trim())
       .filter(Boolean);
@@ -1841,6 +2510,8 @@
       spacebar: 'Space',
       esc: 'Escape',
       escape: 'Escape',
+      os: 'Meta',
+      super: 'Meta',
       arrowup: 'ArrowUp',
       arrowdown: 'ArrowDown',
       arrowleft: 'ArrowLeft',
