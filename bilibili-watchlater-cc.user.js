@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Bilibili Watchlater CC Copier
 // @namespace    https://github.com/local/watchlater-cc
-// @version      0.1.22
-// @description  Copy Bilibili video subtitles from video pages and watch-later lists.
+// @version      0.1.38
+// @description  Copy Bilibili video subtitles from video pages, watch-later lists, and favorite lists.
 // @author       watchlater-cc
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/watchlater*
 // @match        https://www.bilibili.com/watchlater*
 // @match        https://www.bilibili.com/medialist/play/watchlater*
+// @match        https://space.bilibili.com/*/favlist*
 // @connect      api.bilibili.com
 // @connect      www.bilibili.com
 // @connect      hdslb.com
@@ -26,60 +27,38 @@
   'use strict';
 
   const SCRIPT_PREFIX = 'bwcc';
+  const SCRIPT_VERSION = '0.1.38';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
-  const DEFAULT_LANGUAGE = 'zh';
-  const DEFAULT_FORMAT = 'plain';
+  const PREFERRED_LANGUAGE = 'zh';
   const DEFAULT_DEBUG = false;
   const DEFAULT_VIDEO_BUTTON_MODE = 'full';
   const VIDEO_BUTTON_MODES = ['full', 'icon', 'hidden'];
   const VIDEO_BUTTON_MODE_LABELS = {
     full: '显示图标和文字',
-    icon: '仅显示图标',
+    icon: '显示图标',
     hidden: '隐藏（仅快捷键）',
   };
-  const COPY_DIAGNOSTIC_LIMIT = 160;
+  // Debug recording is intentionally cross-page: operate freely, even across tabs,
+  // then copy diagnostics once at the end.
+  const COPY_DIAGNOSTIC_LIMIT = 500;
+  const DIAGNOSTIC_STORAGE_KEY = 'diagnostics';
+  const DIAGNOSTIC_SESSION_KEY = 'diagnosticSessionId';
+  const DIAGNOSTIC_SNAPSHOT_MIN_INTERVAL_MS = 2500;
+  const PAGE_LOAD_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const VIDEO_ENHANCE_DEBOUNCE_MS = 800;
-  const VIDEO_FLOATING_FALLBACK_RETRY_LIMIT = 4;
   const WATCHLATER_ENHANCE_DEBOUNCE_MS = 1000;
   const WATCHLATER_CARD_SELECTOR = [
     '.watchlater-list-container > .video-card.video-card--grid',
     '.watchlater-list-container > .video-card',
-    '.video-card.video-card--grid',
-    '.video-card',
   ].join(',');
-  const WATCHLATER_ITEM_SELECTOR = [
-    '.watchlater-list-item',
-    '.watch-later-list-item',
-    '.watchlater-item',
-    '.watch-later-item',
-    '.video-card.video-card--grid',
-    '.video-card',
+  const FAVORITE_CARD_SELECTOR = [
+    'main.route_favlist .bili-video-card',
+    '.space-favlist .bili-video-card',
+    '.fav-list-main .bili-video-card',
+    '.bili-video-card',
   ].join(',');
-  const WATCHLATER_DELETE_SELECTOR = [
-    '[title*="删除"]',
-    '[aria-label*="删除"]',
-    '[title*="移除"]',
-    '[aria-label*="移除"]',
-    '[data-title*="删除"]',
-    '[data-title*="移除"]',
-    '[data-tooltip*="删除"]',
-    '[data-tooltip*="移除"]',
-    '.watch-later-list-del',
-    '.watchlater-list-del',
-    '[class*="delete"]',
-    '[class*="Delete"]',
-    '[class*="remove"]',
-    '[class*="Remove"]',
-    '[class*="trash"]',
-    '[class*="Trash"]',
-    'use[href*="delete"]',
-    'use[href*="remove"]',
-    'use[href*="trash"]',
-    'use[xlink\\:href*="delete"]',
-    'use[xlink\\:href*="remove"]',
-    'use[xlink\\:href*="trash"]',
-  ].join(',');
+  const WATCHLATER_DELETE_SELECTOR = '.video-card__delete';
   const BUTTON_ICON = [
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">',
     '<path d="M8 4.75A2.75 2.75 0 0 1 10.75 2h2.5A2.75 2.75 0 0 1 16 4.75V5h1.25A2.75 2.75 0 0 1 20 7.75v10.5A2.75 2.75 0 0 1 17.25 21H6.75A2.75 2.75 0 0 1 4 18.25V7.75A2.75 2.75 0 0 1 6.75 5H8v-.25Zm1.5.25h5v-.25c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25V5Zm-2.75 1.5c-.69 0-1.25.56-1.25 1.25v10.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25V7.75c0-.69-.56-1.25-1.25-1.25H6.75Zm2.75 4.25c0-.41.34-.75.75-.75h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75Zm0 3.5c0-.41.34-.75.75-.75h5.5a.75.75 0 0 1 0 1.5h-5.5a.75.75 0 0 1-.75-.75Z"></path>',
@@ -92,17 +71,20 @@
   let activeCopy = null;
   let debugEnabled = null;
   let lastWatchlaterScanLogAt = 0;
+  let lastFavoriteScanLogAt = 0;
   let videoToolbarRetryCount = 0;
   let watchlaterRootRetryCount = 0;
+  let favoriteRootRetryCount = 0;
   let copySequence = 0;
+  let diagnosticsLoaded = false;
+  let diagnosticSessionId = '';
+  const lastDiagnosticSnapshotAt = {};
   const copyDiagnostics = [];
 
   function init() {
     logDebug('init', {
-      href: location.href,
+      href: sanitizeUrl(location.href),
       shortcut: getShortcut(),
-      language: getPreferredLanguage(),
-      format: getCopyFormat(),
       videoButtonMode: getVideoButtonMode(),
     });
     addStyles();
@@ -111,6 +93,7 @@
     observeDom();
     patchHistory();
     scheduleEnhance();
+    recordDiagnosticSnapshot('init', { force: true });
     setInterval(checkUrlChange, 1200);
   }
 
@@ -144,6 +127,11 @@
         flex: 0 0 auto;
         height: 32px;
         white-space: nowrap;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap.video-toolbar-right-item:not(.${SCRIPT_PREFIX}-video-button-wrap--floating) {
+        margin-left: 4px;
+        margin-right: 10px;
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--icon {
@@ -273,6 +261,38 @@
         color: #00aeec;
       }
 
+      .${SCRIPT_PREFIX}-favorite-details {
+        position: relative;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details .bili-video-card__subtitle {
+        padding-right: 28px !important;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button {
+        position: absolute;
+        right: 0;
+        bottom: 1px;
+        z-index: 2;
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        border-radius: 3px;
+        background: transparent;
+        color: #9499a0;
+        line-height: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button svg {
+        width: 18px;
+        height: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button:hover {
+        background: transparent;
+        color: #00aeec;
+      }
+
       .${SCRIPT_PREFIX}-watchlater-button:hover {
         background: rgba(0, 174, 236, .1);
         color: #00aeec;
@@ -286,21 +306,27 @@
       .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"],
       .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover,
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"],
-      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover {
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="loading"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="loading"]:hover {
         color: #00aeec;
       }
 
       .${SCRIPT_PREFIX}-watchlater-button[data-state="success"],
       .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover,
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"],
-      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover {
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="success"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="success"]:hover {
         color: #2ac864;
       }
 
       .${SCRIPT_PREFIX}-watchlater-button[data-state="error"],
       .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover,
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"],
-      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover {
+      .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="error"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="error"]:hover {
         color: #ff6699;
       }
 
@@ -377,6 +403,42 @@
         color: #61666d;
       }
 
+      .${SCRIPT_PREFIX}-mode-options {
+        display: grid;
+        gap: 10px;
+        margin: 0 0 18px;
+      }
+
+      .${SCRIPT_PREFIX}-mode-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        min-height: 42px;
+        padding: 0 12px;
+        border: 1px solid #e3e5e7;
+        border-radius: 6px;
+        background: #fff;
+        color: #18191c;
+        cursor: pointer;
+        font: inherit;
+        text-align: left;
+      }
+
+      .${SCRIPT_PREFIX}-mode-option:hover,
+      .${SCRIPT_PREFIX}-mode-option[aria-pressed="true"] {
+        border-color: #00aeec;
+        background: rgba(0, 174, 236, .06);
+        color: #00aeec;
+      }
+
+      .${SCRIPT_PREFIX}-mode-current {
+        margin-left: 12px;
+        color: #00aeec;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+
       .${SCRIPT_PREFIX}-shortcut-actions {
         display: flex;
         justify-content: flex-end;
@@ -419,58 +481,8 @@
       openShortcutCaptureDialog();
     });
 
-    GM_registerMenuCommand(`设置字幕语言优先级（当前：${getPreferredLanguage()}）`, () => {
-      const next = prompt('输入语言关键字，例如 zh、en、ja。脚本会优先选择 lan 或 lan_doc 匹配的字幕。', getPreferredLanguage());
-      if (next === null) {
-        return;
-      }
-
-      const language = next.trim() || DEFAULT_LANGUAGE;
-      setValue('language', language);
-      alert(`已优先选择 ${language}`);
-    });
-
-    GM_registerMenuCommand(`设置复制格式（当前：${getCopyFormat()}）`, () => {
-      const next = prompt('输入 plain、srt 或 json。', getCopyFormat());
-      if (next === null) {
-        return;
-      }
-
-      const format = next.trim().toLowerCase();
-      if (!['plain', 'srt', 'json'].includes(format)) {
-        alert('格式只能是 plain、srt 或 json。');
-        return;
-      }
-
-      setValue('format', format);
-      alert(`已设置为 ${format}`);
-    });
-
     GM_registerMenuCommand(`设置单个视频页复制按钮（当前：${getVideoButtonModeLabel(getVideoButtonMode())}）`, () => {
-      const next = prompt(
-        [
-          '选择单个视频页复制按钮：',
-          '1. 显示图标和文字',
-          '2. 仅显示图标',
-          '3. 隐藏（仅快捷键）',
-          '',
-          '也可以输入 full、icon 或 hidden。',
-        ].join('\n'),
-        getVideoButtonMode()
-      );
-      if (next === null) {
-        return;
-      }
-
-      const mode = normalizeVideoButtonMode(next);
-      if (!mode) {
-        alert('只能选择 1、2、3，或输入 full、icon、hidden。');
-        return;
-      }
-
-      setValue('videoButtonMode', mode);
-      enhanceVideoPage();
-      alert(`单个视频页复制按钮已设置为：${getVideoButtonModeLabel(mode)}。刷新页面后菜单文案会更新。`);
+      openVideoButtonModeDialog();
     });
 
     GM_registerMenuCommand(`调试记录：${isDebugEnabled() ? '开' : '关'}`, () => {
@@ -478,8 +490,8 @@
       setValue('debug', String(next));
       debugEnabled = next;
       if (next) {
-        copyDiagnostics.length = 0;
-        copySequence = 0;
+        resetDiagnostics();
+        recordDiagnosticSnapshot('debug-enabled', { force: true });
       }
       alert(`调试记录已${next ? '开启，已清空旧记录' : '关闭'}。刷新页面后菜单文案会更新。`);
     });
@@ -487,6 +499,94 @@
     GM_registerMenuCommand('调试：复制调试信息', async () => {
       await copyRecentCopyDiagnostics();
     });
+  }
+
+  function openVideoButtonModeDialog() {
+    document.querySelector(`.${SCRIPT_PREFIX}-shortcut-mask`)?.remove();
+
+    if (!document.body) {
+      alert('页面还没准备好，请稍后再设置按钮显示方式。');
+      return;
+    }
+
+    const currentMode = getVideoButtonMode();
+    const mask = document.createElement('div');
+    mask.className = `${SCRIPT_PREFIX}-shortcut-mask`;
+    mask.tabIndex = -1;
+
+    const dialog = document.createElement('div');
+    dialog.className = `${SCRIPT_PREFIX}-shortcut-dialog`;
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', '设置单个视频页复制按钮');
+
+    const title = document.createElement('h2');
+    title.textContent = '设置单个视频页复制按钮';
+
+    const options = document.createElement('div');
+    options.className = `${SCRIPT_PREFIX}-mode-options`;
+
+    VIDEO_BUTTON_MODES.forEach(mode => {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = `${SCRIPT_PREFIX}-mode-option`;
+      option.setAttribute('aria-pressed', String(mode === currentMode));
+
+      const label = document.createElement('span');
+      label.textContent = getVideoButtonModeLabel(mode);
+      option.appendChild(label);
+
+      if (mode === currentMode) {
+        const current = document.createElement('span');
+        current.className = `${SCRIPT_PREFIX}-mode-current`;
+        current.textContent = '当前';
+        option.appendChild(current);
+      }
+
+      option.addEventListener('click', () => saveVideoButtonMode(mode));
+      options.appendChild(option);
+    });
+
+    const actions = document.createElement('div');
+    actions.className = `${SCRIPT_PREFIX}-shortcut-actions`;
+
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.textContent = '取消';
+
+    actions.appendChild(cancelButton);
+    dialog.append(title, options, actions);
+    mask.appendChild(dialog);
+
+    function closeDialog() {
+      window.removeEventListener('keydown', handleModeDialogKeydown, true);
+      mask.remove();
+    }
+
+    function saveVideoButtonMode(mode) {
+      setValue('videoButtonMode', mode);
+      enhanceVideoPage();
+      closeDialog();
+      showToast(`单个视频页复制按钮：${getVideoButtonModeLabel(mode)}`);
+    }
+
+    function handleModeDialogKeydown(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDialog();
+      }
+    }
+
+    cancelButton.addEventListener('click', closeDialog);
+    mask.addEventListener('click', event => {
+      if (event.target === mask) {
+        closeDialog();
+      }
+    });
+
+    document.body.appendChild(mask);
+    window.addEventListener('keydown', handleModeDialogKeydown, true);
+    mask.focus();
   }
 
   function openShortcutCaptureDialog() {
@@ -630,9 +730,11 @@
     }
 
     const watchlater = isWatchlaterPage();
-    const watchlaterRoot = watchlater ? getWatchlaterRoot() : null;
-    const root = watchlater
-      ? watchlaterRoot || document.querySelector('#app') || document.body
+    const favoriteList = isFavoriteListPage();
+    const listPage = watchlater || favoriteList;
+    const listRoot = watchlater ? getWatchlaterRoot() : favoriteList ? getFavoriteListRoot() : null;
+    const root = listPage
+      ? listRoot || document.querySelector('#app') || document.body
       : document.body;
 
     observer = new MutationObserver(() => {
@@ -640,12 +742,12 @@
         return;
       }
 
-      if (!isWatchlaterPage()) {
+      if (!isWatchlaterPage() && !isFavoriteListPage()) {
         scheduleEnhance();
         return;
       }
 
-      const currentRoot = getWatchlaterRoot();
+      const currentRoot = isWatchlaterPage() ? getWatchlaterRoot() : getFavoriteListRoot();
       if (currentRoot && observerRoot !== currentRoot) {
         observeDom();
       }
@@ -655,12 +757,12 @@
     observerRoot = root;
     observer.observe(root, {
       childList: true,
-      subtree: watchlater && Boolean(watchlaterRoot),
+      subtree: listPage,
     });
     logDebug('observer configured', {
       root: root === document.body ? 'body' : getElementPath(root),
-      subtree: watchlater && Boolean(watchlaterRoot),
-      href: location.href,
+      subtree: listPage,
+      href: sanitizeUrl(location.href),
     });
   }
 
@@ -690,9 +792,11 @@
     lastUrl = location.href;
     videoToolbarRetryCount = 0;
     watchlaterRootRetryCount = 0;
-    logDebug('url changed', { href: location.href });
+    favoriteRootRetryCount = 0;
+    logDebug('url changed', { href: sanitizeUrl(location.href) });
     observeDom();
     scheduleEnhance();
+    recordDiagnosticSnapshot('url-changed', { force: true });
   }
 
   function scheduleEnhance(delay) {
@@ -703,7 +807,7 @@
     const actualDelay =
       typeof delay === 'number'
         ? delay
-        : isWatchlaterPage()
+        : isWatchlaterPage() || isFavoriteListPage()
           ? WATCHLATER_ENHANCE_DEBOUNCE_MS
           : VIDEO_ENHANCE_DEBOUNCE_MS;
 
@@ -716,6 +820,8 @@
   function enhancePage() {
     enhanceVideoPage();
     enhanceWatchlaterList();
+    enhanceFavoriteList();
+    recordDiagnosticSnapshot('enhance-page');
   }
 
   function enhanceVideoPage() {
@@ -739,7 +845,8 @@
         scheduleEnhance(Math.min(3000, 500 + videoToolbarRetryCount * 150));
         logDebug('video toolbar anchor not found, floating fallback used', {
           retry: videoToolbarRetryCount,
-          href: location.href,
+          href: sanitizeUrl(location.href),
+          toolbar: describeVideoToolbarForDiagnostics(),
         });
         return;
       }
@@ -749,7 +856,8 @@
       scheduleEnhance(Math.min(3000, 500 + videoToolbarRetryCount * 150));
       logDebug('video toolbar anchor not found, retry scheduled', {
         retry: videoToolbarRetryCount,
-        href: location.href,
+        href: sanitizeUrl(location.href),
+        toolbar: describeVideoToolbarForDiagnostics(),
       });
       return;
     }
@@ -799,7 +907,7 @@
   }
 
   function shouldUseFloatingVideoButtonFallback() {
-    return isWatchlaterPlaybackPage() || videoToolbarRetryCount >= VIDEO_FLOATING_FALLBACK_RETRY_LIMIT;
+    return isWatchlaterPlaybackPage();
   }
 
   function findLooseVideoButton() {
@@ -809,20 +917,7 @@
   }
 
   function findVideoToolbarAnchor() {
-    const candidates = [
-      { selector: '#arc_toolbar_report .video-toolbar-right .video-tool-more' },
-      { selector: '.arc_toolbar_report .video-toolbar-right .video-tool-more' },
-      { selector: '.video-toolbar-right .video-tool-more' },
-      { selector: '#arc_toolbar_report .video-toolbar-right [class*="tool-more"]' },
-      { selector: '.arc_toolbar_report .video-toolbar-right [class*="tool-more"]' },
-      { selector: '.video-toolbar-right [class*="tool-more"]' },
-      { selector: '#arc_toolbar_report .video-toolbar-right > *:last-child', requireVisible: true },
-      { selector: '.arc_toolbar_report .video-toolbar-right > *:last-child', requireVisible: true },
-      { selector: '.video-toolbar-right > *:last-child', requireVisible: true },
-      { selector: '[class*="toolbar-right"] > *:last-child', requireVisible: true },
-    ];
-
-    for (const candidate of candidates) {
+    for (const candidate of getVideoToolbarAnchorCandidateDefinitions()) {
       const element = document.querySelector(candidate.selector);
       if (
         element instanceof Element &&
@@ -836,6 +931,15 @@
     return null;
   }
 
+  function getVideoToolbarAnchorCandidateDefinitions() {
+    return [
+      { selector: '#arc_toolbar_report .video-toolbar-right .video-tool-more' },
+      { selector: '.video-toolbar-right .video-tool-more' },
+      { selector: '#arc_toolbar_report .video-toolbar-right > *:last-child', requireVisible: true },
+      { selector: '.video-toolbar-right > *:last-child', requireVisible: true },
+    ];
+  }
+
   function enhanceWatchlaterList() {
     if (!isWatchlaterPage()) {
       return;
@@ -845,6 +949,10 @@
     if (!root) {
       if (watchlaterRootRetryCount < 30) {
         watchlaterRootRetryCount += 1;
+        logDebug('watchlater root not found', {
+          retry: watchlaterRootRetryCount,
+          href: sanitizeUrl(location.href),
+        });
         scheduleEnhance(Math.min(3000, 500 + watchlaterRootRetryCount * 100));
       }
       return;
@@ -866,6 +974,11 @@
     cards.forEach(card => {
       const identity = extractVideoIdentityFromCard(card);
       if (!identity.bvid && !identity.aid) {
+        if (isDebugEnabled()) {
+          logDebug('watchlater card identity missing', {
+            card: describeWatchlaterCardForDiagnostics(card),
+          });
+        }
         return;
       }
 
@@ -879,11 +992,18 @@
       added += 1;
     });
 
+    const watchlaterDiagnostics = !cards.length && isDebugEnabled()
+      ? describeWatchlaterDomForDiagnostics()
+      : null;
     maybeLogWatchlaterScan('dom scan', {
       cards: cards.length,
       added,
-      href: location.href,
+      href: sanitizeUrl(location.href),
+      watchlater: watchlaterDiagnostics,
     });
+    if (cards.length || added) {
+      recordDiagnosticSnapshot('watchlater-scan', { key: 'watchlater-scan' });
+    }
 
     return added;
   }
@@ -894,19 +1014,83 @@
       return [];
     }
 
-    const seen = new Set();
-    const cards = [];
+    return Array.from(root.querySelectorAll(WATCHLATER_CARD_SELECTOR)).filter(isElementVisible);
+  }
 
-    root.querySelectorAll(WATCHLATER_CARD_SELECTOR).forEach(element => {
-      const card = findWatchlaterCard(element);
-      if (!card || seen.has(card) || !isElementVisible(card)) {
+  function enhanceFavoriteList() {
+    if (!isFavoriteListPage()) {
+      cleanupFavoriteButtons(null);
+      return;
+    }
+
+    const root = getFavoriteListRoot();
+    if (!root) {
+      if (favoriteRootRetryCount < 30) {
+        favoriteRootRetryCount += 1;
+        logDebug('favorite list root not found', {
+          retry: favoriteRootRetryCount,
+          href: sanitizeUrl(location.href),
+        });
+        scheduleEnhance(Math.min(3000, 500 + favoriteRootRetryCount * 100));
+      }
+      return;
+    }
+
+    favoriteRootRetryCount = 0;
+    if (observerRoot !== root) {
+      observeDom();
+    }
+
+    cleanupFavoriteButtons(root);
+    enhanceFavoriteListFromDom(root);
+  }
+
+  function enhanceFavoriteListFromDom(root = getFavoriteListRoot()) {
+    const cards = collectVisibleFavoriteCards(root);
+
+    let added = 0;
+    cards.forEach(card => {
+      const identity = extractVideoIdentityFromCard(card);
+      if (!identity.bvid && !identity.aid) {
+        if (isDebugEnabled()) {
+          logDebug('favorite card identity missing', {
+            card: describeFavoriteCardForDiagnostics(card),
+          });
+        }
         return;
       }
-      seen.add(card);
-      cards.push(card);
+
+      const existingButton = findFavoriteButton(card);
+      if (existingButton) {
+        refreshWatchlaterButtonIdentity(existingButton, identity);
+        return;
+      }
+
+      if (insertFavoriteButton(card, identity)) {
+        added += 1;
+      }
     });
 
-    return cards;
+    maybeLogFavoriteScan('dom scan', {
+      cards: cards.length,
+      added,
+      href: sanitizeUrl(location.href),
+    });
+    if (cards.length || added) {
+      recordDiagnosticSnapshot('favorite-scan', { key: 'favorite-scan' });
+    }
+
+    return added;
+  }
+
+  function collectVisibleFavoriteCards(root = getFavoriteListRoot()) {
+    if (!root) {
+      return [];
+    }
+
+    return Array.from(root.querySelectorAll(FAVORITE_CARD_SELECTOR))
+      .filter(card => card.closest('.bili-video-card') === card)
+      .filter(isElementVisible);
   }
 
   function extractVideoIdentityFromCard(card) {
@@ -930,9 +1114,105 @@
     });
   }
 
+  function insertFavoriteButton(card, identity) {
+    if (findFavoriteButton(card)) {
+      return false;
+    }
+
+    const detailsArea = findFavoriteDetailsArea(card);
+    if (!detailsArea) {
+      logDebug('favorite details area not found', {
+        identity: summarizeIdentity(identity),
+        card: describeDiagnosticElement(card),
+      });
+      return false;
+    }
+
+    const button = createFavoriteButton(identity);
+    detailsArea.classList.add(`${SCRIPT_PREFIX}-favorite-details`);
+    if (getComputedStyle(detailsArea).position === 'static') {
+      detailsArea.style.position = 'relative';
+    }
+
+    detailsArea.appendChild(button);
+
+    logDebug('favorite button inserted in details footer', {
+      identity: summarizeIdentity(identity),
+      cardClass: card.className,
+      detailsClass: detailsArea.className,
+    });
+    return true;
+  }
+
+  function createFavoriteButton(identity) {
+    const normalized = normalizeVideoIdentity(identity);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `${SCRIPT_PREFIX}-watchlater-button ${SCRIPT_PREFIX}-favorite-button`;
+    applyWatchlaterButtonIdentity(button, normalized);
+    button.title = '复制字幕';
+    button.setAttribute('aria-label', '复制字幕');
+    button.innerHTML = BUTTON_ICON;
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const context = createCopyContext('favorite-button', button);
+      const identity = resolveFavoriteButtonIdentity(button, context);
+      copyVideoIdentitySubtitles(identity, button, context);
+    });
+    return button;
+  }
+
+  function findFavoriteButton(card) {
+    return card.querySelector(`.${SCRIPT_PREFIX}-favorite-button`);
+  }
+
+  function findFavoriteDetailsArea(card) {
+    return card.querySelector('.bili-video-card__details');
+  }
+
+  function findFavoriteTitleArea(card) {
+    return card.querySelector('.bili-video-card__title');
+  }
+
+  function findFavoriteSubtitleArea(card) {
+    return card.querySelector('.bili-video-card__subtitle');
+  }
+
+  function resolveFavoriteButtonIdentity(button, context) {
+    const stored = getWatchlaterButtonStoredIdentity(button);
+    const card = findFavoriteCard(button);
+    const current = card ? extractVideoIdentityFromCard(card) : null;
+
+    if (current?.bvid || current?.aid) {
+      const storedKey = getIdentityKey(stored);
+      const currentKey = getIdentityKey(current);
+      if (storedKey && currentKey && storedKey !== currentKey) {
+        logWarn('favorite button stored identity mismatch, using current card identity', {
+          stored: summarizeIdentity(stored),
+          current: summarizeIdentity(current),
+        });
+      }
+      applyWatchlaterButtonIdentity(button, current);
+      traceCopy(context, 'favorite button identity resolved', {
+        stored: summarizeIdentity(stored),
+        current: summarizeIdentity(current),
+        used: summarizeIdentity(current),
+        card: describeDiagnosticElement(card),
+      });
+      return current;
+    }
+
+    traceCopy(context, 'favorite button identity resolved from stored data', {
+      stored: summarizeIdentity(stored),
+      card: describeDiagnosticElement(card),
+    });
+    return stored;
+  }
+
   function insertWatchlaterButton(item, identity) {
     const card = findWatchlaterCard(item) || item;
-    if (hasWatchlaterButton(card, identity)) {
+    if (findWatchlaterButton(card)) {
       return;
     }
 
@@ -956,11 +1236,6 @@
     });
   }
 
-  function insertAfterControl(control, button) {
-    const target = normalizeClickableControl(control);
-    target.insertAdjacentElement('afterend', button);
-  }
-
   function insertNearWatchlaterDeleteControl(control, button) {
     const cardLeft = control.closest('.video-card__left');
     if (cardLeft) {
@@ -971,7 +1246,7 @@
       return;
     }
 
-    insertAfterControl(control, button);
+    control.insertAdjacentElement('afterend', button);
   }
 
   function createWatchlaterButton(identity) {
@@ -1014,7 +1289,7 @@
 
   function resolveWatchlaterButtonIdentity(button, context) {
     const stored = getWatchlaterButtonStoredIdentity(button);
-    const card = findWatchlaterCard(button) || button.closest(WATCHLATER_ITEM_SELECTOR);
+    const card = findWatchlaterCard(button) || button.closest('.video-card');
     const current = card ? extractVideoIdentityFromCard(card) : null;
 
     if (current?.bvid || current?.aid) {
@@ -1031,14 +1306,14 @@
         stored: summarizeIdentity(stored),
         current: summarizeIdentity(current),
         used: summarizeIdentity(current),
-        card: describeWatchlaterCardForDiagnostics(card),
+        card: describeDiagnosticElement(card),
       });
       return current;
     }
 
     traceCopy(context, 'watchlater button identity resolved from stored data', {
       stored: summarizeIdentity(stored),
-      card: describeWatchlaterCardForDiagnostics(card),
+      card: describeDiagnosticElement(card),
     });
     return stored;
   }
@@ -1072,47 +1347,34 @@
 
   function cleanupMisplacedWatchlaterButtons() {
     const root = getWatchlaterRoot();
+    if (!root) {
+      return;
+    }
+
     document.querySelectorAll(`.${SCRIPT_PREFIX}-watchlater-button`).forEach(button => {
-      if (root && !root.contains(button)) {
+      if (button.classList.contains(`${SCRIPT_PREFIX}-favorite-button`)) {
+        return;
+      }
+
+      if (!root.contains(button)) {
         logDebug('remove watchlater button outside list root', {
           parentClass: String(button.parentElement?.className || ''),
-          href: location.href,
+          href: sanitizeUrl(location.href),
         });
         button.remove();
+      }
+    });
+  }
+
+  function cleanupFavoriteButtons(root = getFavoriteListRoot()) {
+    document.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).forEach(button => {
+      if (root && root.contains(button)) {
         return;
       }
 
-      if (button.closest('.bili-card-watch-later, .bili-card-watch-later__btn')) {
-        logDebug('remove hidden overlay watchlater button', {
-          parentClass: String(button.parentElement?.className || ''),
-          href: location.href,
-        });
-        button.remove();
-        return;
-      }
-
-      const rect = button.getBoundingClientRect();
-      if (button.closest('.video-card') && rect.width === 0 && rect.height === 0) {
-        logDebug('remove zero-size watchlater button', {
-          parentClass: String(button.parentElement?.className || ''),
-          href: location.href,
-        });
-        button.remove();
-        return;
-      }
-
-      const strictHeader = button.closest('header, nav, .bili-header, .international-header, .mini-header, [class*="navbar"], [class*="nav-bar"]');
-      const looseHeader = button.closest('[class*="header"], [class*="Header"]');
-      const looseHeaderRect = looseHeader?.getBoundingClientRect();
-      const isTopLooseHeader = looseHeaderRect && looseHeaderRect.bottom <= 180;
-
-      if (!strictHeader && !isTopLooseHeader) {
-        return;
-      }
-
-      logDebug('remove misplaced watchlater button', {
+      logDebug('remove favorite button outside list root', {
         parentClass: String(button.parentElement?.className || ''),
-        href: location.href,
+        href: sanitizeUrl(location.href),
       });
       button.remove();
     });
@@ -1132,18 +1394,18 @@
     return card;
   }
 
-  function hasWatchlaterButton(item, identity) {
-    const key = getIdentityKey(identity);
-    if (key && item.querySelector(`.${SCRIPT_PREFIX}-watchlater-button[data-video-key="${key}"]`)) {
-      return true;
+  function findFavoriteCard(element) {
+    if (!(element instanceof Element)) {
+      return null;
     }
-    if (identity.bvid && item.querySelector(`.${SCRIPT_PREFIX}-watchlater-button[data-bvid="${identity.bvid}"]`)) {
-      return true;
+
+    const root = getFavoriteListRoot();
+    const card = element.closest('.bili-video-card');
+    if (!card || (root && !root.contains(card))) {
+      return null;
     }
-    if (identity.aid && item.querySelector(`.${SCRIPT_PREFIX}-watchlater-button[data-aid="${identity.aid}"]`)) {
-      return true;
-    }
-    return Boolean(item.querySelector(`.${SCRIPT_PREFIX}-watchlater-button`));
+
+    return card;
   }
 
   function getIdentityKey(identity) {
@@ -1157,8 +1419,6 @@
       aid: Number(source?.aid || source?.oid || extractAid(source?.href || source?.url || '') || 0),
       cid: Number(source?.cid || 0),
       title: String(source?.title || '').trim(),
-      subtitles: Array.isArray(source?.subtitles) ? source.subtitles : [],
-      subtitlesTrusted: Boolean(source?.subtitlesTrusted),
     };
   }
 
@@ -1208,74 +1468,27 @@
     logDebug(`watchlater ${label}`, payload);
   }
 
+  function maybeLogFavoriteScan(label, payload) {
+    if (!isDebugEnabled()) {
+      return;
+    }
+
+    const now = Date.now();
+    const shouldLog = payload?.added > 0 || now - lastFavoriteScanLogAt > 5000;
+    if (!shouldLog) {
+      return;
+    }
+
+    lastFavoriteScanLogAt = now;
+    logDebug(`favorite ${label}`, payload);
+  }
+
   function findDeleteControl(item) {
-    const selectorHits = Array.from(item.querySelectorAll(WATCHLATER_DELETE_SELECTOR));
-    for (const hit of selectorHits) {
-      const control = normalizeClickableControl(hit);
-      if (control instanceof Element && isElementVisible(control) && isDeleteControl(control)) {
-        return control;
-      }
-    }
-
-    const candidates = item.querySelectorAll('button, a, [role="button"]');
-    for (const candidate of candidates) {
-      if (isElementVisible(candidate) && isDeleteControl(candidate)) {
-        return normalizeClickableControl(candidate);
-      }
-    }
-
-    return null;
-  }
-
-  function isDeleteControl(element) {
-    return /删除|移除|移出|trash|delete|remove/i.test(getElementSignal(element));
-  }
-
-  function getElementSignal(element) {
-    if (!(element instanceof Element)) {
-      return '';
-    }
-
-    const useHrefs = Array.from(element.querySelectorAll?.('use') || [])
-      .map(use => use.getAttribute('href') || use.getAttribute('xlink:href') || '')
-      .join(' ');
-
-    return [
-      element.getAttribute('title'),
-      element.getAttribute('aria-label'),
-      element.getAttribute('data-title'),
-      element.getAttribute('data-tooltip'),
-      element.getAttribute('data-v-clipboard'),
-      element.dataset?.tooltip,
-      element.className,
-      element.id,
-      useHrefs,
-      element.textContent,
-    ]
-      .filter(Boolean)
-      .join(' ');
-  }
-
-  function normalizeClickableControl(element) {
-    return element.closest('button,a') || element;
+    return Array.from(item.querySelectorAll(WATCHLATER_DELETE_SELECTOR)).find(isElementVisible) || null;
   }
 
   function findOperationArea(item) {
-    const candidates = [
-      '.video-card__left',
-      '[class*="operate"]',
-      '[class*="operation"]',
-      '[class*="action"]',
-      '[class*="toolbar"]',
-      '[class*="control"]',
-    ];
-
-    const area = item.querySelector(candidates.join(','));
-    if (area) {
-      return area;
-    }
-
-    return item;
+    return item.querySelector('.video-card__left') || item;
   }
 
   async function copyCurrentPageSubtitles(button) {
@@ -1315,10 +1528,6 @@
     traceCopy(context, 'copy start', {
       button: describeCopyButton(button),
     });
-    logDebug('copy start', {
-      buttonClass: button?.className || '',
-      href: location.href,
-    });
 
     activeCopy = Promise.resolve()
       .then(task)
@@ -1326,7 +1535,6 @@
         setButtonState(button, 'success');
         showToast(`已复制字幕：${result.title || result.bvid}（${result.lineCount} 行）`);
         traceCopy(context, 'copy success', result);
-        logDebug('copy success', result);
         return result;
       })
       .catch(error => {
@@ -1334,10 +1542,6 @@
         traceCopy(context, 'copy failed', {
           message: error?.message || String(error),
           stack: String(error?.stack || '').slice(0, 1000),
-        });
-        logWarn('copy failed', {
-          message: error?.message || String(error),
-          stack: error?.stack,
         });
         showToast(`复制失败：${toReadableError(error)}`);
       })
@@ -1359,7 +1563,6 @@
     traceCopy(context, 'ensure identity output', {
       identity: summarizeIdentity(identity),
     });
-    logDebug('copy identity resolved', summarizeIdentity(identity));
 
     if (!identity?.bvid && !identity?.aid) {
       throw new Error('未识别到视频编号');
@@ -1372,7 +1575,6 @@
     traceCopy(context, 'subtitle selected', {
       subtitle: summarizeSubtitle(subtitle),
     });
-    logDebug('subtitle selected', summarizeSubtitle(subtitle));
     const subtitleUrl = normalizeSubtitleUrl(subtitle.subtitle_url || subtitle.url);
     const subtitlePayload = await requestJson(subtitleUrl, context);
     const body = extractSubtitleBody(subtitlePayload);
@@ -1380,19 +1582,12 @@
       throw new Error('字幕内容为空');
     }
 
-    const text = formatSubtitleBody(body, getCopyFormat());
-    logDebug('subtitle body formatted', {
-      lineCount: body.length,
-      format: getCopyFormat(),
-      textLength: text.length,
-      url: sanitizeUrl(subtitleUrl),
-    });
+    const text = formatSubtitleBody(body);
     traceCopy(context, 'subtitle body formatted', {
       lineCount: body.length,
-      format: getCopyFormat(),
+      format: 'plain',
       textLength: text.length,
       url: sanitizeUrl(subtitleUrl),
-      firstLine: body[0]?.content || '',
     });
     await writeClipboard(text);
 
@@ -1423,10 +1618,6 @@
         targetBvid: bvid,
         initialBvid,
       });
-      logWarn('initial state video mismatch, ignoring initial video fields', {
-        targetBvid: bvid,
-        initialBvid,
-      });
     }
 
     const p = Number(url.searchParams.get('p') || (initialMatchesTarget ? initial?.p || initial?.videoData?.p : 0) || 1);
@@ -1437,8 +1628,6 @@
     let title = initialMatchesTarget
       ? initial?.videoData?.title || document.title.replace(/_哔哩哔哩_bilibili$/, '').trim()
       : document.title.replace(/_哔哩哔哩_bilibili$/, '').trim();
-    let subtitles = initialMatchesTarget ? extractKnownSubtitles(initial) : [];
-    let subtitlesTrusted = initialMatchesTarget && subtitles.length > 0;
 
     if ((!initialMatchesTarget || !cid || !aid || !title) && (bvid || urlAid)) {
       const view = await getViewInfo(bvid ? { bvid } : { aid: urlAid }, context);
@@ -1447,26 +1636,15 @@
       cid = cid || Number(viewPage?.cid || view.cid || 0);
       aid = aid || Number(view.aid || 0);
       title = title || view.title;
-      if (!subtitles.length) {
-        subtitles = extractKnownSubtitles(view);
-        subtitlesTrusted = subtitles.length > 0;
-      }
     }
 
-    return { bvid, aid, cid, title, subtitles, subtitlesTrusted };
-  }
+    traceCopy(context, 'current page identity source details', {
+      initialMatchesTarget,
+      p,
+      usedInitialPages: pages.length,
+    });
 
-  async function getVideoIdentityByBvid(bvid) {
-    const view = await getViewInfo({ bvid });
-    const firstPage = view.pages?.[0];
-    return {
-      bvid: view.bvid || bvid,
-      aid: Number(view.aid || 0),
-      cid: Number(firstPage?.cid || view.cid || 0),
-      title: view.title || bvid,
-      subtitles: extractKnownSubtitles(view),
-      subtitlesTrusted: extractKnownSubtitles(view).length > 0,
-    };
+    return { bvid, aid, cid, title };
   }
 
   async function ensureVideoIdentity(identity, context) {
@@ -1477,15 +1655,15 @@
 
     const view = await getViewInfo(normalized, context);
     const firstPage = view.pages?.[0];
-    const viewSubtitles = extractKnownSubtitles(view);
-    const subtitles = normalized.subtitles?.length ? normalized.subtitles : viewSubtitles;
+    traceCopy(context, 'ensured identity page selected', {
+      usesFirstPageCid: !normalized.cid,
+      firstPageCid: firstPage?.cid || 0,
+    });
     return {
       bvid: view.bvid || normalized.bvid,
       aid: Number(view.aid || normalized.aid || 0),
       cid: Number(normalized.cid || firstPage?.cid || view.cid || 0),
       title: normalized.title || view.title || normalized.bvid || `av${normalized.aid}`,
-      subtitles,
-      subtitlesTrusted: normalized.subtitlesTrusted || (!normalized.subtitles?.length && viewSubtitles.length > 0),
     };
   }
 
@@ -1501,33 +1679,20 @@
     }
 
     const url = `${API_BASE}/x/web-interface/view?${params.toString()}`;
-    logDebug('view info request', {
-      identity: summarizeIdentity(normalized),
-      url: sanitizeUrl(url),
-    });
     const json = await requestBilibiliApi(url, context);
     if (!json.data) {
       throw new Error('无法读取视频信息');
     }
-    logDebug('view info response', {
-      bvid: json.data.bvid,
-      aid: json.data.aid,
-      pages: json.data.pages?.length || 0,
-      subtitles: extractKnownSubtitles(json.data).length,
-    });
     traceCopy(context, 'view info response', {
       bvid: json.data.bvid,
       aid: json.data.aid,
       pages: json.data.pages?.length || 0,
       firstCid: json.data.pages?.[0]?.cid || json.data.cid || 0,
-      subtitles: extractKnownSubtitles(json.data).length,
     });
     return json.data;
   }
 
   async function getBestSubtitle(identity, context) {
-    const knownSubtitles = identity.subtitlesTrusted ? (identity.subtitles || []).filter(hasSubtitleUrl) : [];
-
     const playerParams = new URLSearchParams({ cid: String(identity.cid) });
     if (identity.bvid) {
       playerParams.set('bvid', identity.bvid);
@@ -1537,64 +1702,22 @@
     }
 
     const primaryQuery = `${API_BASE}/x/player/wbi/v2?${playerParams.toString()}`;
-    const fallbackQuery = `${API_BASE}/x/player/v2?${playerParams.toString()}`;
-
-    try {
-      const primaryResult = await requestSubtitleTrack(primaryQuery, identity, context, 'primary');
-      if (primaryResult.subtitles.length) {
-        return chooseSubtitle(primaryResult.subtitles);
-      }
-      if (primaryResult.needLogin) {
-        throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
-      }
-
-      traceCopy(context, 'primary subtitle track empty, skip legacy fallback', {
-        identity: summarizeIdentity(identity),
-        url: sanitizeUrl(primaryQuery),
-      });
-      throw new Error('此视频没有可复制的字幕轨道');
-    } catch (primaryError) {
-      if (/没有可复制的字幕轨道|字幕接口要求登录/.test(primaryError?.message || '')) {
-        throw primaryError;
-      }
-
-      traceCopy(context, 'primary subtitle track failed, try legacy fallback', {
-        url: sanitizeUrl(primaryQuery),
-        message: primaryError?.message || String(primaryError),
-      });
+    const primaryResult = await requestSubtitleTrack(primaryQuery, identity, context, 'primary');
+    if (primaryResult.subtitles.length) {
+      return chooseSubtitle(primaryResult.subtitles);
+    }
+    if (primaryResult.needLogin) {
+      throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
     }
 
-    try {
-      const fallbackResult = await requestSubtitleTrack(fallbackQuery, identity, context, 'legacy-fallback');
-      if (fallbackResult.subtitles.length) {
-        return chooseSubtitle(fallbackResult.subtitles);
-      }
-      if (fallbackResult.needLogin) {
-        throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
-      }
-    } catch (fallbackError) {
-      const knownSubtitle = chooseTrustedKnownSubtitle(identity, knownSubtitles, context);
-      if (knownSubtitle) {
-        return knownSubtitle;
-      }
-
-      throw fallbackError;
-    }
-
-    const knownSubtitle = chooseTrustedKnownSubtitle(identity, knownSubtitles, context);
-    if (knownSubtitle) {
-      return knownSubtitle;
-    }
-
+    traceCopy(context, 'primary subtitle track empty', {
+      identity: summarizeIdentity(identity),
+      url: sanitizeUrl(primaryQuery),
+    });
     throw new Error('此视频没有可复制的字幕轨道');
   }
 
   async function requestSubtitleTrack(query, identity, context, source) {
-    logDebug('subtitle track request', {
-      source,
-      identity: summarizeIdentity(identity),
-      url: sanitizeUrl(query),
-    });
     traceCopy(context, 'subtitle track request', {
       source,
       identity: summarizeIdentity(identity),
@@ -1613,13 +1736,6 @@
         needLogin: Boolean(json.data?.need_login_subtitle),
       };
 
-      logDebug('subtitle track response', {
-        source: result.source,
-        url: result.url,
-        trackCount: result.trackCount,
-        rawTrackCount: result.rawTrackCount,
-        needLogin: result.needLogin,
-      });
       traceCopy(context, 'subtitle track response', {
         source: result.source,
         url: result.url,
@@ -1640,55 +1756,27 @@
     }
   }
 
-  function chooseTrustedKnownSubtitle(identity, knownSubtitles, context) {
-    if (knownSubtitles.length) {
-      logDebug('trusted known subtitle fallback selected', {
-        identity: summarizeIdentity(identity),
-        trackCount: knownSubtitles.length,
-      });
-      traceCopy(context, 'trusted known subtitle fallback selected', {
-        identity: summarizeIdentity(identity),
-        trackCount: knownSubtitles.length,
-        tracks: summarizeSubtitleTracks(knownSubtitles),
-      });
-      return chooseSubtitle(knownSubtitles);
-    }
-
-    return null;
-  }
-
-  function extractKnownSubtitles(source) {
-    const subtitles =
-      source?.subtitle?.list ||
-      source?.subtitle?.subtitles ||
-      source?.videoData?.subtitle?.list ||
-      source?.videoData?.subtitle?.subtitles ||
-      [];
-    return Array.isArray(subtitles) ? subtitles : [];
-  }
-
   function hasSubtitleUrl(subtitle) {
     return Boolean(subtitle?.subtitle_url || subtitle?.url);
   }
 
   function chooseSubtitle(subtitles) {
-    const preferred = getPreferredLanguage().toLowerCase();
     const fallbackPriority = ['zh-cn', 'zh-hans', 'zh', 'ai-zh', 'zh-hant', 'en'];
 
     return subtitles
       .map((subtitle, index) => ({
         subtitle,
-        score: scoreSubtitle(subtitle, preferred, fallbackPriority) - index / 100,
+        score: scoreSubtitle(subtitle, fallbackPriority) - index / 100,
       }))
       .sort((a, b) => b.score - a.score)[0].subtitle;
   }
 
-  function scoreSubtitle(subtitle, preferred, fallbackPriority) {
+  function scoreSubtitle(subtitle, fallbackPriority) {
     const language = String(subtitle.lan || '').toLowerCase();
     const label = String(subtitle.lan_doc || '').toLowerCase();
     const haystack = `${language} ${label}`;
 
-    if (preferred && haystack.includes(preferred)) {
+    if (haystack.includes(PREFERRED_LANGUAGE)) {
       return 100;
     }
 
@@ -1708,68 +1796,26 @@
     }
 
     return body
-      .map(item => ({
-        from: Number(item.from || 0),
-        to: Number(item.to || 0),
-        content: String(item.content || '').trim(),
-      }))
-      .filter(item => item.content);
+      .map(item => String(item.content || '').trim())
+      .filter(Boolean);
   }
 
-  function formatSubtitleBody(body, format) {
-    if (format === 'json') {
-      return JSON.stringify(body, null, 2);
-    }
-
-    if (format === 'srt') {
-      return body
-        .map((item, index) => {
-          return [
-            String(index + 1),
-            `${formatSrtTime(item.from)} --> ${formatSrtTime(item.to || item.from + 2)}`,
-            item.content,
-          ].join('\n');
-        })
-        .join('\n\n');
-    }
-
+  function formatSubtitleBody(body) {
     const lines = [];
     let previous = '';
-    body.forEach(item => {
-      const content = item.content.replace(/\s+/g, ' ').trim();
+    body.forEach(line => {
+      const content = line.replace(/\s+/g, ' ').trim();
       if (content && content !== previous) {
         lines.push(content);
         previous = content;
       }
     });
-    return lines.join(getPlainSubtitleDelimiter(lines));
-  }
-
-  function getPlainSubtitleDelimiter(lines) {
     const text = lines.join('');
-    return /[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ';
-  }
-
-  function formatSrtTime(seconds) {
-    const value = Math.max(0, Number(seconds) || 0);
-    const hours = Math.floor(value / 3600);
-    const minutes = Math.floor((value % 3600) / 60);
-    const wholeSeconds = Math.floor(value % 60);
-    const milliseconds = Math.floor((value % 1) * 1000);
-    return `${pad(hours)}:${pad(minutes)}:${pad(wholeSeconds)},${String(milliseconds).padStart(3, '0')}`;
-  }
-
-  function pad(value) {
-    return String(value).padStart(2, '0');
+    return lines.join(/[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ');
   }
 
   async function requestBilibiliApi(url, context) {
     const json = await requestJson(url, context);
-    logDebug('bilibili api response code', {
-      url: sanitizeUrl(url),
-      code: json.code,
-      message: json.message,
-    });
     traceCopy(context, 'bilibili api response code', {
       url: sanitizeUrl(url),
       code: json.code,
@@ -1783,24 +1829,21 @@
 
   async function requestJson(url, context) {
     const normalizedUrl = normalizeSubtitleUrl(url);
-    logDebug('request start', {
-      url: sanitizeUrl(normalizedUrl),
-      mode: 'fetch',
-    });
+    const useGmFirst = shouldUseGmRequestFirst(normalizedUrl);
+    const mode = useGmFirst ? 'GM_xmlhttpRequest' : 'fetch';
     traceCopy(context, 'request start', {
       url: sanitizeUrl(normalizedUrl),
-      mode: 'fetch',
+      mode,
     });
+    if (useGmFirst) {
+      return gmRequestJson(normalizedUrl, context);
+    }
+
     try {
       const response = await fetch(normalizedUrl, {
         credentials: 'include',
         cache: 'no-cache',
         mode: 'cors',
-      });
-      logDebug('fetch response', {
-        url: sanitizeUrl(normalizedUrl),
-        status: response.status,
-        ok: response.ok,
       });
       traceCopy(context, 'fetch response', {
         url: sanitizeUrl(normalizedUrl),
@@ -1812,10 +1855,6 @@
       }
       return await response.json();
     } catch (fetchError) {
-      logWarn('fetch failed, fallback to GM_xmlhttpRequest', {
-        url: sanitizeUrl(normalizedUrl),
-        message: fetchError?.message || String(fetchError),
-      });
       traceCopy(context, 'fetch failed, fallback to GM_xmlhttpRequest', {
         url: sanitizeUrl(normalizedUrl),
         message: fetchError?.message || String(fetchError),
@@ -1824,6 +1863,18 @@
         throw fetchError;
       }
       return gmRequestJson(normalizedUrl, context);
+    }
+  }
+
+  function shouldUseGmRequestFirst(url) {
+    if (typeof GM_xmlhttpRequest !== 'function') {
+      return false;
+    }
+
+    try {
+      return /(^|\.)hdslb\.com$/i.test(new URL(url, location.href).hostname);
+    } catch (error) {
+      return false;
     }
   }
 
@@ -1839,13 +1890,6 @@
           Accept: 'application/json, text/plain, */*',
         },
         onload: response => {
-          logDebug('GM_xmlhttpRequest response', {
-            url: sanitizeUrl(url),
-            status: response.status,
-            finalUrl: sanitizeUrl(response.finalUrl || url),
-            responseType: typeof response.response,
-            textLength: response.responseText?.length || 0,
-          });
           traceCopy(context, 'GM_xmlhttpRequest response', {
             url: sanitizeUrl(url),
             status: response.status,
@@ -1870,12 +1914,6 @@
           }
         },
         onerror: response => {
-          logWarn('GM_xmlhttpRequest failed', {
-            url: sanitizeUrl(url),
-            status: response?.status,
-            error: response?.error,
-            finalUrl: sanitizeUrl(response?.finalUrl || url),
-          });
           traceCopy(context, 'GM_xmlhttpRequest failed', {
             url: sanitizeUrl(url),
             status: response?.status,
@@ -1885,7 +1923,6 @@
           reject(new Error(`网络请求失败：${sanitizeUrl(url)}${response?.status ? ` HTTP ${response.status}` : ''}`));
         },
         ontimeout: () => {
-          logWarn('GM_xmlhttpRequest timeout', { url: sanitizeUrl(url) });
           traceCopy(context, 'GM_xmlhttpRequest timeout', { url: sanitizeUrl(url) });
           reject(new Error(`网络请求超时：${sanitizeUrl(url)}`));
         },
@@ -2024,12 +2061,26 @@
     );
   }
 
+  function isFavoriteListPage() {
+    const path = location.pathname.replace(/\/+$/, '');
+    return location.hostname === 'space.bilibili.com' && /\/favlist$/.test(path);
+  }
+
   function hasPlayableVideoSearchParams(searchParams) {
     return ['bvid', 'aid', 'oid'].some(key => searchParams.has(key));
   }
 
   function getWatchlaterRoot() {
     return document.querySelector('main.watchlater-list') || document.querySelector('.watchlater-list');
+  }
+
+  function getFavoriteListRoot() {
+    return (
+      document.querySelector('main.space-main.route_favlist') ||
+      document.querySelector('main.route_favlist') ||
+      document.querySelector('.space-favlist') ||
+      document.querySelector('#app')
+    );
   }
 
   function extractBvid(text) {
@@ -2068,8 +2119,6 @@
       aid: normalized.aid || 0,
       cid: normalized.cid || 0,
       title: normalized.title || '',
-      subtitles: normalized.subtitles?.length || 0,
-      subtitlesTrusted: Boolean(normalized.subtitlesTrusted),
     };
   }
 
@@ -2107,6 +2156,7 @@
     }
 
     const entry = {
+      type: 'copy',
       id: context.id,
       source: context.source,
       event,
@@ -2115,11 +2165,167 @@
       payload: normalizeDiagnosticValue(payload || {}),
     };
 
-    copyDiagnostics.push(entry);
-    if (copyDiagnostics.length > COPY_DIAGNOSTIC_LIMIT) {
-      copyDiagnostics.splice(0, copyDiagnostics.length - COPY_DIAGNOSTIC_LIMIT);
+    pushDiagnosticEntry(entry);
+  }
+
+  function recordPageDiagnostic(level, event, payload) {
+    if (!isDebugEnabled()) {
+      return;
     }
 
+    pushDiagnosticEntry({
+      type: 'page',
+      level,
+      source: 'page',
+      event,
+      at: new Date().toISOString(),
+      href: sanitizeUrl(location.href),
+      payload: normalizeDiagnosticValue(payload || {}),
+    });
+  }
+
+  function recordDiagnosticSnapshot(reason, options = {}) {
+    if (!isDebugEnabled()) {
+      return;
+    }
+
+    // Keep page snapshots in the accumulated log so the final copied report does
+    // not depend on which Bilibili tab/page the user happens to end on.
+    const key = options.key || `${reason}:${sanitizeUrl(location.href)}`;
+    const now = Date.now();
+    const minInterval = typeof options.minInterval === 'number'
+      ? options.minInterval
+      : DIAGNOSTIC_SNAPSHOT_MIN_INTERVAL_MS;
+    if (!options.force && lastDiagnosticSnapshotAt[key] && now - lastDiagnosticSnapshotAt[key] < minInterval) {
+      return;
+    }
+
+    lastDiagnosticSnapshotAt[key] = now;
+    pushDiagnosticEntry({
+      type: 'snapshot',
+      level: 'debug',
+      source: 'page-snapshot',
+      event: `snapshot:${reason}`,
+      at: new Date(now).toISOString(),
+      href: sanitizeUrl(location.href),
+      payload: {
+        reason,
+        page: safeDescribePageForDiagnostics(),
+      },
+    });
+  }
+
+  function pushDiagnosticEntry(entry) {
+    const fullEntry = {
+      sessionId: getDiagnosticSessionId(),
+      pageLoadId: PAGE_LOAD_ID,
+      diagnosticEntryId: createDiagnosticEntryId(),
+      ...entry,
+    };
+    // Merge persisted entries before saving so separate tabs/pages do not
+    // overwrite each other's diagnostics during one debug session.
+    const merged = mergeDiagnosticEntries([
+      ...loadDiagnostics(),
+      ...copyDiagnostics,
+      fullEntry,
+    ]);
+    copyDiagnostics.length = 0;
+    merged.forEach(item => copyDiagnostics.push(item));
+    diagnosticsLoaded = true;
+    saveDiagnostics();
+  }
+
+  function resetDiagnostics() {
+    diagnosticSessionId = createDiagnosticSessionId();
+    diagnosticsLoaded = true;
+    copyDiagnostics.length = 0;
+    copySequence = 0;
+    Object.keys(lastDiagnosticSnapshotAt).forEach(key => delete lastDiagnosticSnapshotAt[key]);
+    setValue(DIAGNOSTIC_SESSION_KEY, diagnosticSessionId);
+    saveDiagnostics();
+  }
+
+  function ensureDiagnosticsLoaded() {
+    if (diagnosticsLoaded) {
+      return;
+    }
+
+    copyDiagnostics.length = 0;
+    loadDiagnostics().forEach(entry => copyDiagnostics.push(entry));
+    diagnosticsLoaded = true;
+  }
+
+  function loadDiagnostics() {
+    const stored = getValue(DIAGNOSTIC_STORAGE_KEY, '[]');
+    if (Array.isArray(stored)) {
+      return stored.filter(entry => entry && typeof entry === 'object').slice(-COPY_DIAGNOSTIC_LIMIT);
+    }
+
+    try {
+      const parsed = JSON.parse(String(stored || '[]'));
+      return Array.isArray(parsed)
+        ? parsed.filter(entry => entry && typeof entry === 'object').slice(-COPY_DIAGNOSTIC_LIMIT)
+        : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function saveDiagnostics() {
+    setValue(DIAGNOSTIC_STORAGE_KEY, JSON.stringify(copyDiagnostics.slice(-COPY_DIAGNOSTIC_LIMIT)));
+  }
+
+  function mergeDiagnosticEntries(entries) {
+    const seen = new Set();
+    const merged = [];
+    entries
+      .filter(entry => entry && typeof entry === 'object')
+      .forEach(entry => {
+        const key = getDiagnosticEntryKey(entry);
+        if (seen.has(key)) {
+          return;
+        }
+        seen.add(key);
+        merged.push(entry);
+      });
+
+    return merged.slice(-COPY_DIAGNOSTIC_LIMIT);
+  }
+
+  function getDiagnosticEntryKey(entry) {
+    if (entry.diagnosticEntryId) {
+      return `id:${entry.diagnosticEntryId}`;
+    }
+
+    return [
+      entry.sessionId || '',
+      entry.pageLoadId || '',
+      entry.type || '',
+      entry.id || '',
+      entry.source || '',
+      entry.event || '',
+      entry.at || '',
+      entry.href || '',
+    ].join('|');
+  }
+
+  function createDiagnosticEntryId() {
+    return `${PAGE_LOAD_ID}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function getDiagnosticSessionId() {
+    if (!diagnosticSessionId) {
+      diagnosticSessionId = String(getValue(DIAGNOSTIC_SESSION_KEY, '') || '');
+    }
+    if (!diagnosticSessionId) {
+      diagnosticSessionId = createDiagnosticSessionId();
+      setValue(DIAGNOSTIC_SESSION_KEY, diagnosticSessionId);
+    }
+    return diagnosticSessionId;
+  }
+
+  function createDiagnosticSessionId() {
+    return `${new Date().toISOString()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
   function normalizeDiagnosticValue(value, depth = 0) {
@@ -2145,12 +2351,12 @@
       return '[depth-limit]';
     }
     if (Array.isArray(value)) {
-      return value.slice(0, 20).map(item => normalizeDiagnosticValue(item, depth + 1));
+      return value.slice(0, 12).map(item => normalizeDiagnosticValue(item, depth + 1));
     }
     if (typeof value === 'object') {
       const output = {};
       Object.entries(value)
-        .slice(0, 40)
+        .slice(0, 30)
         .forEach(([key, item]) => {
           output[key] = normalizeDiagnosticValue(item, depth + 1);
         });
@@ -2186,17 +2392,26 @@
     }
 
     return {
-      path: getElementPath(card),
-      className: normalizeText(String(card.className || '')).slice(0, 160),
-      text: normalizeText(card.textContent || '').slice(0, 220),
-      links: Array.from(card.querySelectorAll('a[href]'))
-        .slice(0, 8)
-        .map(link => ({
-          text: normalizeText(link.textContent || '').slice(0, 120),
-          title: link.getAttribute('title') || '',
-          href: sanitizeUrl(link.href),
-          identity: summarizeIdentity(extractVideoIdentityFromElement(link)),
-        })),
+      element: describeDiagnosticElement(card),
+      identity: summarizeIdentity(extractVideoIdentityFromCard(card)),
+      linkCount: card.querySelectorAll('a[href]').length,
+      links: describeLinksForDiagnostics(card, 3),
+    };
+  }
+
+  function describeFavoriteCardForDiagnostics(card) {
+    if (!(card instanceof Element)) {
+      return null;
+    }
+
+    return {
+      element: describeDiagnosticElement(card),
+      identity: summarizeIdentity(extractVideoIdentityFromCard(card)),
+      details: describeDiagnosticElement(findFavoriteDetailsArea(card)),
+      title: describeDiagnosticElement(findFavoriteTitleArea(card)),
+      subtitle: describeDiagnosticElement(findFavoriteSubtitleArea(card)),
+      buttonCount: card.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length,
+      links: describeLinksForDiagnostics(card, 3),
     };
   }
 
@@ -2223,27 +2438,277 @@
   }
 
   function logDebug(message, payload) {
-    void message;
-    void payload;
+    recordPageDiagnostic('debug', message, payload);
   }
 
   function logWarn(message, payload) {
-    void message;
-    void payload;
+    recordPageDiagnostic('warn', message, payload);
   }
 
   async function copyRecentCopyDiagnostics() {
+    // Capture the current page too, then export the whole cross-page session.
+    recordDiagnosticSnapshot('copy-diagnostics', { force: true });
+    ensureDiagnosticsLoaded();
     const report = {
-      version: '0.1.22',
+      version: SCRIPT_VERSION,
       generatedAt: new Date().toISOString(),
-      href: location.href,
+      href: sanitizeUrl(location.href),
       title: document.title,
       debugRecording: isDebugEnabled(),
+      sessionId: getDiagnosticSessionId(),
+      pageLoadId: PAGE_LOAD_ID,
+      page: safeDescribePageForDiagnostics(),
+      pageSnapshots: getRecentDiagnosticSnapshots(),
       entries: copyDiagnostics.slice(),
     };
 
     await writeClipboard(JSON.stringify(report, null, 2));
     showToast(`已复制 ${report.entries.length} 条调试信息`);
+  }
+
+  function getRecentDiagnosticSnapshots(limit = 12) {
+    return copyDiagnostics
+      .filter(entry => entry?.type === 'snapshot')
+      .slice(-limit)
+      .map(entry => ({
+        at: entry.at,
+        href: entry.href,
+        reason: entry.payload?.reason || '',
+        pageLoadId: entry.pageLoadId || '',
+        page: entry.payload?.page || null,
+      }));
+  }
+
+  function safeDescribePageForDiagnostics() {
+    try {
+      return describePageForDiagnostics();
+    } catch (error) {
+      return {
+        error: error?.message || String(error),
+        href: sanitizeUrl(location.href),
+        title: document.title,
+      };
+    }
+  }
+
+  function describePageForDiagnostics() {
+    const pageKind = {
+      videoLike: isVideoLikePage(),
+      watchlater: isWatchlaterPage(),
+      watchlaterPlayback: isWatchlaterPlaybackPage(),
+      favoriteList: isFavoriteListPage(),
+    };
+
+    return {
+      readyState: document.readyState,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        devicePixelRatio: window.devicePixelRatio || 1,
+      },
+      pageKind,
+      location: {
+        href: sanitizeUrl(location.href),
+        pathname: location.pathname,
+        searchKeys: Array.from(new URLSearchParams(location.search).keys()),
+        hash: location.hash,
+      },
+      canonical: sanitizeUrl(document.querySelector('link[rel="canonical"]')?.href || ''),
+      initialState: pageKind.videoLike ? describeInitialStateForDiagnostics() : null,
+      videoToolbar: pageKind.videoLike ? describeVideoToolbarForDiagnostics() : null,
+      watchlater: pageKind.watchlater ? describeWatchlaterDomForDiagnostics() : null,
+      favoriteList: pageKind.favoriteList ? describeFavoriteListDomForDiagnostics() : null,
+    };
+  }
+
+  function describeInitialStateForDiagnostics() {
+    const initial = getInitialState();
+    const videoData = initial?.videoData || {};
+    const playInfo =
+      window.__playinfo__ ||
+      (typeof unsafeWindow !== 'undefined' && unsafeWindow.__playinfo__) ||
+      {};
+
+    return {
+      initialKeys: getObjectKeys(initial, 40),
+      playInfoKeys: getObjectKeys(playInfo, 30),
+      initialVideo: summarizeStateVideoForDiagnostics(initial),
+      videoData: summarizeStateVideoForDiagnostics(videoData),
+      pagesCount: countArray(initial?.pages || videoData?.pages),
+    };
+  }
+
+  function summarizeStateVideoForDiagnostics(source) {
+    return {
+      bvid: source?.bvid || '',
+      aid: Number(source?.aid || 0),
+      cid: Number(source?.cid || 0),
+      p: Number(source?.p || 0),
+      title: String(source?.title || '').slice(0, 160),
+      pagesCount: countArray(source?.pages),
+    };
+  }
+
+  function describeVideoToolbarForDiagnostics() {
+    const selectors = [
+      '#arc_toolbar_report',
+      '.video-toolbar-right',
+      '#arc_toolbar_report .video-toolbar-right .video-tool-more',
+      '.video-toolbar-right .video-tool-more',
+      '#arc_toolbar_report .video-toolbar-right > *:last-child',
+      '.video-toolbar-right > *:last-child',
+    ];
+
+    const areas = Array.from(document.querySelectorAll('#arc_toolbar_report, .video-toolbar-right'))
+      .slice(0, 4)
+      .map(area => ({
+        element: describeDiagnosticElement(area),
+        childCount: area.children.length,
+        visibleChildren: describeToolbarChildrenForDiagnostics(area),
+      }));
+
+    return {
+      anchor: describeDiagnosticElement(findVideoToolbarAnchor()),
+      selectors: selectors.map(selector => describeSelectorCount(selector)),
+      areas,
+    };
+  }
+
+  function describeToolbarChildrenForDiagnostics(area) {
+    if (!(area instanceof Element)) {
+      return [];
+    }
+
+    const children = Array.from(area.children).filter(isElementVisible).slice(0, 12);
+    return children.map((child, index) => ({
+      element: describeDiagnosticElement(child),
+      text: normalizeText(child.textContent || '').slice(0, 80),
+      box: describeElementBoxForDiagnostics(child),
+      margin: describeElementMarginForDiagnostics(child),
+      gapFromPrevious: index > 0 ? describeElementGapForDiagnostics(children[index - 1], child) : null,
+    }));
+  }
+
+  function describeElementBoxForDiagnostics(element) {
+    if (!(element instanceof Element)) {
+      return null;
+    }
+
+    const rect = element.getBoundingClientRect();
+    return {
+      left: roundDiagnosticNumber(rect.left),
+      right: roundDiagnosticNumber(rect.right),
+      width: roundDiagnosticNumber(rect.width),
+      height: roundDiagnosticNumber(rect.height),
+    };
+  }
+
+  function describeElementMarginForDiagnostics(element) {
+    if (!(element instanceof Element)) {
+      return null;
+    }
+
+    const style = getComputedStyle(element);
+    return {
+      left: style.marginLeft,
+      right: style.marginRight,
+    };
+  }
+
+  function describeElementGapForDiagnostics(previous, current) {
+    if (!(previous instanceof Element) || !(current instanceof Element)) {
+      return null;
+    }
+
+    const previousRect = previous.getBoundingClientRect();
+    const currentRect = current.getBoundingClientRect();
+    return roundDiagnosticNumber(currentRect.left - previousRect.right);
+  }
+
+  function roundDiagnosticNumber(value) {
+    return Math.round((Number(value) || 0) * 100) / 100;
+  }
+
+  function describeWatchlaterDomForDiagnostics() {
+    const root = getWatchlaterRoot();
+    const rootSelectors = [
+      'main.watchlater-list',
+      '.watchlater-list',
+      '.watchlater-list-container',
+      '#app',
+      'main',
+    ];
+    const cardElements = root ? Array.from(root.querySelectorAll(WATCHLATER_CARD_SELECTOR)) : [];
+    const visibleCards = cardElements.filter(isElementVisible);
+
+    return {
+      root: describeDiagnosticElement(root),
+      rootSelectors: rootSelectors.map(selector => describeSelectorCount(selector)),
+      cardSelector: WATCHLATER_CARD_SELECTOR,
+      cardCount: cardElements.length,
+      visibleCardCount: visibleCards.length,
+      buttonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-watchlater-button`).length : 0,
+      cards: visibleCards.slice(0, 3).map(describeWatchlaterCardForDiagnostics),
+    };
+  }
+
+  function describeFavoriteListDomForDiagnostics() {
+    const root = getFavoriteListRoot();
+    const selectors = [
+      '#app',
+      'main.space-main.route_favlist',
+      '.space-favlist',
+      '.fav-list-main',
+      '.items__item',
+      '.bili-video-card',
+      '.bili-video-card__title',
+      '.bili-video-card__subtitle',
+    ];
+    const cards = collectVisibleFavoriteCards(root);
+
+    return {
+      root: describeDiagnosticElement(root),
+      selectors: selectors.map(selector => describeSelectorCount(selector)),
+      cardSelector: FAVORITE_CARD_SELECTOR,
+      cardCount: cards.length,
+      buttonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length : 0,
+      cards: cards.slice(0, 3).map(describeFavoriteCardForDiagnostics),
+    };
+  }
+
+  function describeLinksForDiagnostics(root, limit) {
+    if (!(root instanceof Element)) {
+      return [];
+    }
+
+    return Array.from(root.querySelectorAll('a[href]'))
+      .slice(0, limit)
+      .map(link => ({
+        element: describeDiagnosticElement(link),
+        identity: summarizeIdentity(extractVideoIdentityFromElement(link)),
+      }));
+  }
+
+  function describeSelectorCount(selector, root = document) {
+    try {
+      return {
+        selector,
+        count: root.querySelectorAll(selector).length,
+      };
+    } catch (error) {
+      return {
+        selector,
+        error: error?.message || String(error),
+      };
+    }
+  }
+
+  function getObjectKeys(value, limit) {
+    return value && typeof value === 'object' ? Object.keys(value).slice(0, limit) : [];
+  }
+
+  function countArray(value) {
+    return Array.isArray(value) ? value.length : 0;
   }
 
   function describeDiagnosticElement(element) {
@@ -2256,10 +2721,11 @@
       tag: element.tagName.toLowerCase(),
       id: element.id || '',
       className: normalizeText(String(element.className || '')).slice(0, 160),
+      role: element.getAttribute('role') || '',
       title: element.getAttribute('title') || '',
       ariaLabel: element.getAttribute('aria-label') || '',
       href: element instanceof HTMLAnchorElement ? sanitizeUrl(element.href) : '',
-      text: normalizeText(element.textContent || '').slice(0, 160),
+      visible: isElementVisible(element),
     };
   }
 
@@ -2337,22 +2803,13 @@
     return hasShortcutPrimaryKey(shortcut) ? shortcut : '';
   }
 
-  function getPreferredLanguage() {
-    return String(getValue('language', DEFAULT_LANGUAGE) || DEFAULT_LANGUAGE).trim();
-  }
-
-  function getCopyFormat() {
-    return String(getValue('format', DEFAULT_FORMAT) || DEFAULT_FORMAT).trim().toLowerCase();
-  }
-
   function getVideoButtonMode() {
     return normalizeVideoButtonMode(getValue('videoButtonMode', DEFAULT_VIDEO_BUTTON_MODE)) || DEFAULT_VIDEO_BUTTON_MODE;
   }
 
   function normalizeVideoButtonMode(input) {
     const value = String(input || '').trim().toLowerCase();
-    const mode = { 1: 'full', 2: 'icon', 3: 'hidden' }[value] || value;
-    return VIDEO_BUTTON_MODES.includes(mode) ? mode : '';
+    return VIDEO_BUTTON_MODES.includes(value) ? value : '';
   }
 
   function getVideoButtonModeLabel(mode) {
