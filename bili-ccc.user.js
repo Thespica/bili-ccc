@@ -1,9 +1,10 @@
 // ==UserScript==
-// @name         Bilibili Watchlater CC Copier
-// @namespace    https://github.com/local/watchlater-cc
-// @version      0.1.38
-// @description  Copy Bilibili video subtitles from video pages, watch-later lists, and favorite lists.
-// @author       watchlater-cc
+// @name         Bili-CCC
+// @namespace    https://github.com/local/bili-ccc
+// @version      0.1.39
+// @description  Bilibili Closed Captioning Copier: copy Bilibili video subtitles from video pages, watch-later lists, and favorite lists.
+// @author       bili-ccc
+// @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/watchlater*
 // @match        https://www.bilibili.com/watchlater*
@@ -26,8 +27,8 @@
 (function () {
   'use strict';
 
-  const SCRIPT_PREFIX = 'bwcc';
-  const SCRIPT_VERSION = '0.1.38';
+  const SCRIPT_PREFIX = 'bili-ccc';
+  const SCRIPT_VERSION = '0.1.39';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const PREFERRED_LANGUAGE = 'zh';
@@ -876,14 +877,14 @@
     const button = existingLooseButton || document.createElement('button');
     button.type = 'button';
     button.className = `${SCRIPT_PREFIX}-video-button`;
-    if (!button.dataset.bwccBound) {
+    if (!button.dataset.biliCccBound) {
       button.innerHTML = `${BUTTON_ICON}<span class="${SCRIPT_PREFIX}-video-button-label"></span>`;
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
         copyCurrentPageSubtitles(button);
       });
-      button.dataset.bwccBound = 'true';
+      button.dataset.biliCccBound = 'true';
     }
 
     wrapper.appendChild(button);
@@ -2822,7 +2823,7 @@
         return GM_getValue(key, fallback);
       }
     } catch (error) {
-      console.warn('[BWCC] GM_getValue failed:', error);
+      console.warn('[Bili-CCC] GM_getValue failed:', error);
     }
 
     try {
@@ -2839,13 +2840,13 @@
         return;
       }
     } catch (error) {
-      console.warn('[BWCC] GM_setValue failed:', error);
+      console.warn('[Bili-CCC] GM_setValue failed:', error);
     }
 
     try {
       localStorage.setItem(`${SCRIPT_PREFIX}:${key}`, value);
     } catch (error) {
-      console.warn('[BWCC] localStorage failed:', error);
+      console.warn('[Bili-CCC] localStorage failed:', error);
     }
   }
 
