@@ -8,7 +8,7 @@ Bilibili Closed Captioning Copier，一个轻量油猴脚本，用来在 B 站�
 - 支持快捷键复制，默认 Mac 为 `Command+Shift+V`，其他平台为 `Ctrl+Shift+V`。
 - 支持通过油猴菜单自定义快捷键。
 - 稍后再看页面会在视频项的删除按钮旁边补一个复制字幕按钮。
-- 收藏列表页面会在作者信息行右侧补一个复制字幕按钮。
+- 收藏列表页面会在作者信息行右侧补复制字幕和删除收藏按钮。
 - 默认复制纯文本字幕，字幕轨道固定中文优先。
 - 可在油猴菜单开启调试记录，并复制最近的复制诊断信息和页面结构快照。
 
@@ -31,7 +31,7 @@ Bilibili Closed Captioning Copier，一个轻量油猴脚本，用来在 B 站�
 
 脚本会使用当前浏览器里的 B 站登录态请求字幕接口。部分视频的字幕接口要求登录；如果未登录，可能会提示没有权限或没有字幕轨道。
 
-稍后再看页面的 DOM 经常变化，这一版用启发式方式寻找视频项和删除按钮。如果 B 站改版导致按钮位置不理想，优先调整 `findVideoItem`、`findDeleteControl` 和 `findOperationArea` 这几个函数。收藏列表会优先在 `.bili-video-card__details` 底部右侧插入按钮。
+稍后再看页面的 DOM 经常变化，这一版用启发式方式寻找视频项和删除按钮。如果 B 站改版导致按钮位置不理想，优先调整 `findVideoItem`、`findDeleteControl` 和 `findOperationArea` 这几个函数。收藏列表会优先在 `.bili-video-card__details` 底部右侧插入按钮，删除收藏时会读取当前页面的 `fid/media_id`。
 
 ## 调试
 

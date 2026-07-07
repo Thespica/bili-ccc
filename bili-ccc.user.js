@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili-CCC
 // @namespace    https://github.com/local/bili-ccc
-// @version      0.1.39
+// @version      0.1.45
 // @description  Bilibili Closed Captioning Copier: copy Bilibili video subtitles from video pages, watch-later lists, and favorite lists.
 // @author       bili-ccc
 // @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
@@ -28,7 +28,7 @@
   'use strict';
 
   const SCRIPT_PREFIX = 'bili-ccc';
-  const SCRIPT_VERSION = '0.1.39';
+  const SCRIPT_VERSION = '0.1.45';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const PREFERRED_LANGUAGE = 'zh';
@@ -46,7 +46,11 @@
   const DIAGNOSTIC_STORAGE_KEY = 'diagnostics';
   const DIAGNOSTIC_SESSION_KEY = 'diagnosticSessionId';
   const DIAGNOSTIC_SNAPSHOT_MIN_INTERVAL_MS = 2500;
-  const PAGE_LOAD_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const VIDEO_TOPBAR_STABLE_MS = 2500;
+  const VIDEO_TOPBAR_STABLE_GUARD_MS = 12000;
+  const VIDEO_TOPBAR_STABLE_MAX_RETRIES = 12;
+  const PAGE_STARTED_AT = Date.now();
+  const PAGE_LOAD_ID = `${PAGE_STARTED_AT.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const VIDEO_ENHANCE_DEBOUNCE_MS = 800;
   const WATCHLATER_ENHANCE_DEBOUNCE_MS = 1000;
   const WATCHLATER_CARD_SELECTOR = [
@@ -60,9 +64,31 @@
     '.bili-video-card',
   ].join(',');
   const WATCHLATER_DELETE_SELECTOR = '.video-card__delete';
+  const FAVORITE_VIDEO_RESOURCE_TYPE = 2;
+  const TOPBAR_CONTENT_SELECTORS = [
+    '#biliMainHeader',
+    '#internationalHeader',
+    '.bili-header',
+    '.bili-header__bar',
+    '.international-header',
+    '.mini-header',
+    '.bili-header-m',
+    '.bili-header .left-entry',
+    '.bili-header .center-search-container',
+    '.bili-header .right-entry',
+    '.left-entry',
+    '.center-search-container',
+    '.right-entry',
+    '.nav-search-box',
+  ];
   const BUTTON_ICON = [
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">',
     '<path d="M8 4.75A2.75 2.75 0 0 1 10.75 2h2.5A2.75 2.75 0 0 1 16 4.75V5h1.25A2.75 2.75 0 0 1 20 7.75v10.5A2.75 2.75 0 0 1 17.25 21H6.75A2.75 2.75 0 0 1 4 18.25V7.75A2.75 2.75 0 0 1 6.75 5H8v-.25Zm1.5.25h5v-.25c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25V5Zm-2.75 1.5c-.69 0-1.25.56-1.25 1.25v10.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25V7.75c0-.69-.56-1.25-1.25-1.25H6.75Zm2.75 4.25c0-.41.34-.75.75-.75h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75Zm0 3.5c0-.41.34-.75.75-.75h5.5a.75.75 0 0 1 0 1.5h-5.5a.75.75 0 0 1-.75-.75Z"></path>',
+    '</svg>',
+  ].join('');
+  const DELETE_ICON = [
+    '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">',
+    '<path d="M9.25 3a1.75 1.75 0 0 0-1.66 1.2L7.32 5H4.75a.75.75 0 0 0 0 1.5h.79l.73 12.1A2.75 2.75 0 0 0 9.02 21h5.96a2.75 2.75 0 0 0 2.75-2.4l.73-12.1h.79a.75.75 0 0 0 0-1.5h-2.57l-.27-.8A1.75 1.75 0 0 0 14.75 3h-5.5Zm-.35 2 .1-.32a.25.25 0 0 1 .25-.18h5.5c.11 0 .21.07.25.18l.1.32H8.9Zm-1.85 1.5h9.9l-.72 12.01a1.25 1.25 0 0 1-1.25.99H9.02a1.25 1.25 0 0 1-1.25-.99L7.05 6.5Zm3.2 2.5a.75.75 0 0 1 .75.75v6.5a.75.75 0 0 1-1.5 0v-6.5A.75.75 0 0 1 10.25 9Zm3.5 0a.75.75 0 0 1 .75.75v6.5a.75.75 0 0 1-1.5 0v-6.5a.75.75 0 0 1 .75-.75Z"></path>',
     '</svg>',
   ].join('');
   let observer = null;
@@ -73,9 +99,14 @@
   let debugEnabled = null;
   let lastWatchlaterScanLogAt = 0;
   let lastFavoriteScanLogAt = 0;
+  let lastEnhanceScheduleLogAt = 0;
   let videoToolbarRetryCount = 0;
   let watchlaterRootRetryCount = 0;
   let favoriteRootRetryCount = 0;
+  let topbarShellDeferRetryCount = 0;
+  let videoTopbarStableDeferRetryCount = 0;
+  let videoTopbarReadySince = 0;
+  let lastVideoButtonPlacementSignature = '';
   let copySequence = 0;
   let diagnosticsLoaded = false;
   let diagnosticSessionId = '';
@@ -87,6 +118,8 @@
       href: sanitizeUrl(location.href),
       shortcut: getShortcut(),
       videoButtonMode: getVideoButtonMode(),
+      readyState: document.readyState,
+      pageLoadId: PAGE_LOAD_ID,
     });
     addStyles();
     registerMenuCommands();
@@ -270,6 +303,10 @@
         padding-right: 28px !important;
       }
 
+      .${SCRIPT_PREFIX}-favorite-details.${SCRIPT_PREFIX}-favorite-details--delete .bili-video-card__subtitle {
+        padding-right: 52px !important;
+      }
+
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button {
         position: absolute;
         right: 0;
@@ -284,6 +321,10 @@
         line-height: 18px;
       }
 
+      .${SCRIPT_PREFIX}-favorite-details.${SCRIPT_PREFIX}-favorite-details--delete > .${SCRIPT_PREFIX}-favorite-button {
+        right: 24px;
+      }
+
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button svg {
         width: 18px;
         height: 18px;
@@ -292,6 +333,30 @@
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button:hover {
         background: transparent;
         color: #00aeec;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button {
+        position: absolute;
+        right: 0;
+        bottom: 1px;
+        z-index: 2;
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        border-radius: 3px;
+        background: transparent;
+        color: #9499a0;
+        line-height: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button svg {
+        width: 18px;
+        height: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button:hover {
+        background: transparent;
+        color: #ff6699;
       }
 
       .${SCRIPT_PREFIX}-watchlater-button:hover {
@@ -309,7 +374,9 @@
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"],
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"]:hover,
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="loading"],
-      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="loading"]:hover {
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="loading"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="loading"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="loading"]:hover {
         color: #00aeec;
       }
 
@@ -318,7 +385,9 @@
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"],
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="success"]:hover,
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="success"],
-      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="success"]:hover {
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="success"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="success"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="success"]:hover {
         color: #2ac864;
       }
 
@@ -327,7 +396,9 @@
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"],
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button[data-state="error"]:hover,
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="error"],
-      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="error"]:hover {
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button[data-state="error"]:hover,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="error"],
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button[data-state="error"]:hover {
         color: #ff6699;
       }
 
@@ -464,13 +535,24 @@
     `;
 
     if (typeof GM_addStyle === 'function') {
-      GM_addStyle(css);
+      const styleElement = GM_addStyle(css);
+      logDebug('styles added', {
+        method: 'GM_addStyle',
+        styleElement: styleElement instanceof Element ? describeDiagnosticElement(styleElement) : null,
+        script: describeScriptDomForDiagnostics(),
+      });
       return;
     }
 
     const style = document.createElement('style');
+    style.dataset.biliCcc = 'style';
     style.textContent = css;
     document.head.appendChild(style);
+    logDebug('styles added', {
+      method: 'style-element',
+      styleElement: describeDiagnosticElement(style),
+      script: describeScriptDomForDiagnostics(),
+    });
   }
 
   function registerMenuCommands() {
@@ -794,7 +876,14 @@
     videoToolbarRetryCount = 0;
     watchlaterRootRetryCount = 0;
     favoriteRootRetryCount = 0;
-    logDebug('url changed', { href: sanitizeUrl(location.href) });
+    topbarShellDeferRetryCount = 0;
+    videoTopbarStableDeferRetryCount = 0;
+    videoTopbarReadySince = 0;
+    lastVideoButtonPlacementSignature = '';
+    logDebug('url changed', {
+      href: sanitizeUrl(location.href),
+      script: describeScriptDomForDiagnostics(),
+    });
     observeDom();
     scheduleEnhance();
     recordDiagnosticSnapshot('url-changed', { force: true });
@@ -812,6 +901,7 @@
           ? WATCHLATER_ENHANCE_DEBOUNCE_MS
           : VIDEO_ENHANCE_DEBOUNCE_MS;
 
+    maybeLogEnhanceSchedule(actualDelay);
     scheduled = window.setTimeout(() => {
       scheduled = 0;
       enhancePage();
@@ -819,10 +909,43 @@
   }
 
   function enhancePage() {
+    if (shouldDeferEnhanceForTopbarShell()) {
+      return;
+    }
+
     enhanceVideoPage();
     enhanceWatchlaterList();
     enhanceFavoriteList();
     recordDiagnosticSnapshot('enhance-page');
+  }
+
+  function shouldDeferEnhanceForTopbarShell() {
+    if (!isTopbarShellMissingContent()) {
+      topbarShellDeferRetryCount = 0;
+      return false;
+    }
+
+    topbarShellDeferRetryCount += 1;
+
+    if (topbarShellDeferRetryCount >= 20) {
+      topbarShellDeferRetryCount = 0;
+      return false;
+    }
+
+    scheduleEnhance(Math.min(4000, 800 + topbarShellDeferRetryCount * 200));
+    return true;
+  }
+
+  function isTopbarShellMissingContent() {
+    const root = document.querySelector('#biliMainHeader');
+    if (!(root instanceof Element) || !isElementVisible(root)) {
+      return false;
+    }
+
+    const hasKnownContent = TOPBAR_CONTENT_SELECTORS
+      .filter(selector => selector !== '#biliMainHeader')
+      .some(selector => querySelectorAllSafe(selector, root).some(isElementVisible));
+    return !hasKnownContent && root.childElementCount === 0;
   }
 
   function enhanceVideoPage() {
@@ -831,6 +954,12 @@
     const existingLooseButton = findLooseVideoButton();
 
     if (!shouldShow) {
+      existingWrap?.remove();
+      existingLooseButton?.remove();
+      return;
+    }
+
+    if (shouldDeferVideoToolbarForTopbarStability()) {
       existingWrap?.remove();
       existingLooseButton?.remove();
       return;
@@ -848,6 +977,7 @@
           retry: videoToolbarRetryCount,
           href: sanitizeUrl(location.href),
           toolbar: describeVideoToolbarForDiagnostics(),
+          script: describeScriptDomForDiagnostics(),
         });
         return;
       }
@@ -859,6 +989,7 @@
         retry: videoToolbarRetryCount,
         href: sanitizeUrl(location.href),
         toolbar: describeVideoToolbarForDiagnostics(),
+        script: describeScriptDomForDiagnostics(),
       });
       return;
     }
@@ -867,6 +998,57 @@
     const wrapper = existingWrap || createVideoToolbarButtonWrap();
     placeVideoToolbarButton(wrapper, anchor);
     updateVideoButtonDisplay();
+    maybeLogVideoButtonPlacement(wrapper, anchor);
+  }
+
+  function shouldDeferVideoToolbarForTopbarStability() {
+    if (!isVideoLikePage()) {
+      return false;
+    }
+
+    const elapsed = Date.now() - PAGE_STARTED_AT;
+    if (elapsed > VIDEO_TOPBAR_STABLE_GUARD_MS) {
+      videoTopbarStableDeferRetryCount = 0;
+      videoTopbarReadySince = 0;
+      return false;
+    }
+
+    if (!isTopbarReadyForVideoToolbar()) {
+      videoTopbarReadySince = 0;
+      videoTopbarStableDeferRetryCount += 1;
+
+      if (videoTopbarStableDeferRetryCount >= VIDEO_TOPBAR_STABLE_MAX_RETRIES) {
+        videoTopbarStableDeferRetryCount = 0;
+        return false;
+      }
+
+      scheduleEnhance(Math.min(3000, 500 + videoTopbarStableDeferRetryCount * 250));
+      return true;
+    }
+
+    const now = Date.now();
+    if (!videoTopbarReadySince) {
+      videoTopbarReadySince = now;
+    }
+
+    const stableMs = now - videoTopbarReadySince;
+    if (stableMs < VIDEO_TOPBAR_STABLE_MS) {
+      videoTopbarStableDeferRetryCount += 1;
+      scheduleEnhance(Math.max(250, Math.min(1200, VIDEO_TOPBAR_STABLE_MS - stableMs)));
+      return true;
+    }
+
+    videoTopbarStableDeferRetryCount = 0;
+    return false;
+  }
+
+  function isTopbarReadyForVideoToolbar() {
+    const root = document.querySelector('#biliMainHeader');
+    if (!(root instanceof Element) || !isElementVisible(root)) {
+      return true;
+    }
+
+    return !isTopbarShellMissingContent();
   }
 
   function createVideoToolbarButtonWrap() {
@@ -1048,8 +1230,13 @@
 
   function enhanceFavoriteListFromDom(root = getFavoriteListRoot()) {
     const cards = collectVisibleFavoriteCards(root);
+    const canDelete = canManageCurrentFavoriteList();
+    if (!canDelete) {
+      root?.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).forEach(removeFavoriteDeleteButton);
+    }
 
     let added = 0;
+    let deleteAdded = 0;
     cards.forEach(card => {
       const identity = extractVideoIdentityFromCard(card);
       if (!identity.bvid && !identity.aid) {
@@ -1064,24 +1251,39 @@
       const existingButton = findFavoriteButton(card);
       if (existingButton) {
         refreshWatchlaterButtonIdentity(existingButton, identity);
+      } else if (insertFavoriteButton(card, identity)) {
+        added += 1;
+      }
+
+      if (!canDelete) {
+        cleanupFavoriteDeleteButton(card);
         return;
       }
 
-      if (insertFavoriteButton(card, identity)) {
-        added += 1;
+      const existingDeleteButton = findFavoriteDeleteButton(card);
+      if (existingDeleteButton) {
+        refreshFavoriteDeleteButtonIdentity(existingDeleteButton, identity);
+        return;
+      }
+
+      if (insertFavoriteDeleteButton(card, identity)) {
+        deleteAdded += 1;
       }
     });
 
     maybeLogFavoriteScan('dom scan', {
       cards: cards.length,
       added,
+      deleteAdded,
+      canDelete,
+      mediaId: getCurrentFavoriteMediaId(),
       href: sanitizeUrl(location.href),
     });
-    if (cards.length || added) {
+    if (cards.length || added || deleteAdded) {
       recordDiagnosticSnapshot('favorite-scan', { key: 'favorite-scan' });
     }
 
-    return added;
+    return added + deleteAdded;
   }
 
   function collectVisibleFavoriteCards(root = getFavoriteListRoot()) {
@@ -1168,6 +1370,82 @@
     return card.querySelector(`.${SCRIPT_PREFIX}-favorite-button`);
   }
 
+  function insertFavoriteDeleteButton(card, identity) {
+    if (findFavoriteDeleteButton(card)) {
+      return false;
+    }
+
+    const detailsArea = findFavoriteDetailsArea(card);
+    if (!detailsArea) {
+      logDebug('favorite delete details area not found', {
+        identity: summarizeIdentity(identity),
+        card: describeDiagnosticElement(card),
+      });
+      return false;
+    }
+
+    const button = createFavoriteDeleteButton(identity);
+    detailsArea.classList.add(`${SCRIPT_PREFIX}-favorite-details`, `${SCRIPT_PREFIX}-favorite-details--delete`);
+    if (getComputedStyle(detailsArea).position === 'static') {
+      detailsArea.style.position = 'relative';
+    }
+
+    detailsArea.appendChild(button);
+
+    logDebug('favorite delete button inserted in details footer', {
+      identity: summarizeIdentity(identity),
+      mediaId: button.dataset.mediaId || '',
+      cardClass: card.className,
+      detailsClass: detailsArea.className,
+    });
+    return true;
+  }
+
+  function createFavoriteDeleteButton(identity) {
+    const normalized = normalizeVideoIdentity(identity);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `${SCRIPT_PREFIX}-watchlater-button ${SCRIPT_PREFIX}-favorite-delete-button`;
+    applyWatchlaterButtonIdentity(button, normalized);
+    refreshFavoriteDeleteButtonMediaId(button);
+    setFavoriteDeleteButtonState(button, 'idle');
+    button.innerHTML = DELETE_ICON;
+    button.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      deleteFavoriteVideoFromButton(button);
+    });
+    return button;
+  }
+
+  function findFavoriteDeleteButton(card) {
+    return card.querySelector(`.${SCRIPT_PREFIX}-favorite-delete-button`);
+  }
+
+  function cleanupFavoriteDeleteButton(card) {
+    removeFavoriteDeleteButton(findFavoriteDeleteButton(card));
+  }
+
+  function refreshFavoriteDeleteButtonIdentity(button, identity) {
+    refreshWatchlaterButtonIdentity(button, identity);
+    refreshFavoriteDeleteButtonMediaId(button);
+    button.closest(`.${SCRIPT_PREFIX}-favorite-details`)?.classList.add(`${SCRIPT_PREFIX}-favorite-details--delete`);
+  }
+
+  function refreshFavoriteDeleteButtonMediaId(button) {
+    setDatasetValue(button, 'mediaId', getCurrentFavoriteMediaId() || '');
+  }
+
+  function removeFavoriteDeleteButton(button) {
+    if (!(button instanceof Element)) {
+      return;
+    }
+
+    const detailsArea = button.closest(`.${SCRIPT_PREFIX}-favorite-details`);
+    button.remove();
+    detailsArea?.classList.remove(`${SCRIPT_PREFIX}-favorite-details--delete`);
+  }
+
   function findFavoriteDetailsArea(card) {
     return card.querySelector('.bili-video-card__details');
   }
@@ -1209,6 +1487,136 @@
       card: describeDiagnosticElement(card),
     });
     return stored;
+  }
+
+  async function deleteFavoriteVideoFromButton(button) {
+    const context = createCopyContext('favorite-delete-button', button, getWatchlaterButtonStoredIdentity(button));
+    const card = findFavoriteCard(button);
+    const mediaId = getCurrentFavoriteMediaId(card) || Number(button?.dataset?.mediaId || 0);
+
+    setFavoriteDeleteButtonState(button, 'loading');
+    showToast('正在从收藏夹删除...');
+    traceCopy(context, 'favorite delete start', {
+      button: describeCopyButton(button),
+      mediaId,
+      card: describeFavoriteCardForDiagnostics(card),
+    });
+
+    try {
+      const identity = await resolveFavoriteDeleteButtonIdentity(button, context);
+      if (!identity.aid) {
+        throw new Error('未识别到视频 avid，无法删除收藏');
+      }
+      if (!mediaId) {
+        throw new Error('未识别到当前收藏夹 ID');
+      }
+
+      await deleteFavoriteResource(mediaId, identity, context);
+      setFavoriteDeleteButtonState(button, 'success');
+      showToast(`已从收藏夹删除：${identity.title || identity.bvid || `av${identity.aid}`}`);
+      traceCopy(context, 'favorite delete success', {
+        mediaId,
+        identity: summarizeIdentity(identity),
+      });
+      removeFavoriteCardAfterDelete(card);
+      recordDiagnosticSnapshot('favorite-delete-success', { force: true });
+    } catch (error) {
+      setFavoriteDeleteButtonState(button, 'error');
+      traceCopy(context, 'favorite delete failed', {
+        mediaId,
+        message: error?.message || String(error),
+        stack: String(error?.stack || '').slice(0, 1000),
+      });
+      showToast(`删除失败：${toReadableFavoriteDeleteError(error)}`);
+      setTimeout(() => setFavoriteDeleteButtonState(button, 'idle'), 1600);
+    }
+  }
+
+  async function resolveFavoriteDeleteButtonIdentity(button, context) {
+    const stored = getWatchlaterButtonStoredIdentity(button);
+    const card = findFavoriteCard(button);
+    const current = card ? extractVideoIdentityFromCard(card) : null;
+    const identity = current?.bvid || current?.aid ? current : stored;
+
+    applyWatchlaterButtonIdentity(button, identity);
+    traceCopy(context, 'favorite delete identity resolved', {
+      stored: summarizeIdentity(stored),
+      current: summarizeIdentity(current),
+      used: summarizeIdentity(identity),
+      card: describeDiagnosticElement(card),
+    });
+
+    return ensureVideoAid(identity, context);
+  }
+
+  async function ensureVideoAid(identity, context) {
+    const normalized = normalizeVideoIdentity(identity);
+    if (normalized.aid) {
+      return normalized;
+    }
+
+    const view = await getViewInfo(normalized, context);
+    return normalizeVideoIdentity({
+      bvid: view.bvid || normalized.bvid,
+      aid: view.aid || normalized.aid,
+      cid: normalized.cid || view.cid || view.pages?.[0]?.cid || 0,
+      title: normalized.title || view.title || normalized.bvid,
+    });
+  }
+
+  async function deleteFavoriteResource(mediaId, identity, context) {
+    const csrf = getCookieValue('bili_jct');
+    if (!csrf) {
+      throw new Error('未登录或缺少 CSRF Token');
+    }
+
+    const resource = `${Number(identity.aid)}:${FAVORITE_VIDEO_RESOURCE_TYPE}`;
+    const body = new URLSearchParams({
+      media_id: String(mediaId),
+      resources: resource,
+      platform: 'web',
+      csrf,
+    });
+    traceCopy(context, 'favorite delete request prepared', {
+      mediaId,
+      resource,
+      hasCsrf: Boolean(csrf),
+    });
+
+    return requestBilibiliApi(`${API_BASE}/x/v3/fav/resource/batch-del`, context, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      },
+      body: body.toString(),
+    });
+  }
+
+  function removeFavoriteCardAfterDelete(card) {
+    if (!(card instanceof Element)) {
+      scheduleEnhance(250);
+      return;
+    }
+
+    card.remove();
+    scheduleEnhance(250);
+  }
+
+  function setFavoriteDeleteButtonState(button, state) {
+    if (!button) {
+      return;
+    }
+
+    button.dataset.state = state;
+    button.disabled = state === 'loading';
+    const title = {
+      loading: '正在删除收藏',
+      success: '已删除收藏',
+      error: '删除收藏失败',
+      idle: '从收藏夹删除',
+    }[state] || '从收藏夹删除';
+    button.title = title;
+    button.setAttribute('aria-label', title);
   }
 
   function insertWatchlaterButton(item, identity) {
@@ -1368,7 +1776,7 @@
   }
 
   function cleanupFavoriteButtons(root = getFavoriteListRoot()) {
-    document.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).forEach(button => {
+    document.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button, .${SCRIPT_PREFIX}-favorite-delete-button`).forEach(button => {
       if (root && root.contains(button)) {
         return;
       }
@@ -1377,7 +1785,11 @@
         parentClass: String(button.parentElement?.className || ''),
         href: sanitizeUrl(location.href),
       });
-      button.remove();
+      if (button.classList.contains(`${SCRIPT_PREFIX}-favorite-delete-button`)) {
+        removeFavoriteDeleteButton(button);
+      } else {
+        button.remove();
+      }
     });
   }
 
@@ -1815,8 +2227,8 @@
     return lines.join(/[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ');
   }
 
-  async function requestBilibiliApi(url, context) {
-    const json = await requestJson(url, context);
+  async function requestBilibiliApi(url, context, options) {
+    const json = await requestJson(url, context, options);
     traceCopy(context, 'bilibili api response code', {
       url: sanitizeUrl(url),
       code: json.code,
@@ -1828,28 +2240,36 @@
     return json;
   }
 
-  async function requestJson(url, context) {
+  async function requestJson(url, context, options = {}) {
     const normalizedUrl = normalizeSubtitleUrl(url);
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = options.headers || {};
+    const body = options.body ?? null;
     const useGmFirst = shouldUseGmRequestFirst(normalizedUrl);
     const mode = useGmFirst ? 'GM_xmlhttpRequest' : 'fetch';
     traceCopy(context, 'request start', {
       url: sanitizeUrl(normalizedUrl),
       mode,
+      method,
     });
     if (useGmFirst) {
-      return gmRequestJson(normalizedUrl, context);
+      return gmRequestJson(normalizedUrl, context, { method, headers, body });
     }
 
     try {
       const response = await fetch(normalizedUrl, {
+        method,
         credentials: 'include',
         cache: 'no-cache',
         mode: 'cors',
+        headers,
+        body,
       });
       traceCopy(context, 'fetch response', {
         url: sanitizeUrl(normalizedUrl),
         status: response.status,
         ok: response.ok,
+        method,
       });
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
@@ -1858,12 +2278,13 @@
     } catch (fetchError) {
       traceCopy(context, 'fetch failed, fallback to GM_xmlhttpRequest', {
         url: sanitizeUrl(normalizedUrl),
+        method,
         message: fetchError?.message || String(fetchError),
       });
       if (typeof GM_xmlhttpRequest !== 'function') {
         throw fetchError;
       }
-      return gmRequestJson(normalizedUrl, context);
+      return gmRequestJson(normalizedUrl, context, { method, headers, body });
     }
   }
 
@@ -1879,17 +2300,21 @@
     }
   }
 
-  function gmRequestJson(url, context) {
+  function gmRequestJson(url, context, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = {
+      Accept: 'application/json, text/plain, */*',
+      ...(options.headers || {}),
+    };
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
-        method: 'GET',
+        method,
         url,
         responseType: 'json',
         withCredentials: true,
         timeout: 20000,
-        headers: {
-          Accept: 'application/json, text/plain, */*',
-        },
+        headers,
+        data: options.body ?? undefined,
         onload: response => {
           traceCopy(context, 'GM_xmlhttpRequest response', {
             url: sanitizeUrl(url),
@@ -1897,6 +2322,7 @@
             finalUrl: sanitizeUrl(response.finalUrl || url),
             responseType: typeof response.response,
             textLength: response.responseText?.length || 0,
+            method,
           });
           if (response.status < 200 || response.status >= 300) {
             reject(new Error(`HTTP ${response.status}`));
@@ -2084,6 +2510,111 @@
     );
   }
 
+  function canManageCurrentFavoriteList() {
+    const spaceMid = getCurrentSpaceMid();
+    const loggedInMid = getLoggedInMid();
+    return !spaceMid || !loggedInMid || spaceMid === loggedInMid;
+  }
+
+  function getCurrentSpaceMid() {
+    const match = location.pathname.match(/^\/(\d+)(?:\/|$)/);
+    return match ? match[1] : '';
+  }
+
+  function getLoggedInMid() {
+    return getCookieValue('DedeUserID');
+  }
+
+  function getCurrentFavoriteMediaId(card) {
+    return (
+      getFavoriteMediaIdFromUrl(location.href) ||
+      getFavoriteMediaIdFromSelectedFolder() ||
+      getFavoriteMediaIdFromElement(card) ||
+      getFavoriteMediaIdFromElement(getFavoriteListRoot()) ||
+      getFavoriteMediaIdFromInitialState()
+    );
+  }
+
+  function getFavoriteMediaIdFromUrl(url) {
+    try {
+      const params = new URL(url, location.href).searchParams;
+      return Number(params.get('media_id') || params.get('mediaId') || params.get('fid') || 0);
+    } catch (error) {
+      return 0;
+    }
+  }
+
+  function getFavoriteMediaIdFromSelectedFolder() {
+    const selectors = [
+      'a[href*="fid="].active',
+      'a[href*="fid="][class*="active"]',
+      'a[href*="fid="][class*="selected"]',
+      '.active a[href*="fid="]',
+      '.selected a[href*="fid="]',
+      '.router-link-active[href*="fid="]',
+      '[data-fid][class*="active"]',
+      '[data-media-id][class*="active"]',
+    ];
+
+    for (const selector of selectors) {
+      const element = querySelectorAllSafe(selector).find(isElementVisible);
+      const mediaId = getFavoriteMediaIdFromElement(element);
+      if (mediaId) {
+        return mediaId;
+      }
+    }
+
+    return 0;
+  }
+
+  function getFavoriteMediaIdFromElement(element) {
+    if (!(element instanceof Element)) {
+      return 0;
+    }
+
+    const dataset = element.dataset || {};
+    const attrValue =
+      dataset.mediaId ||
+      dataset.mediaid ||
+      dataset.fid ||
+      element.getAttribute('data-media-id') ||
+      element.getAttribute('data-fid') ||
+      element.getAttribute('media-id') ||
+      element.getAttribute('fid') ||
+      '';
+    const attrId = Number(attrValue || 0);
+    if (attrId) {
+      return attrId;
+    }
+
+    if (element instanceof HTMLAnchorElement) {
+      return getFavoriteMediaIdFromUrl(element.href);
+    }
+
+    const link = element.querySelector('a[href*="fid="], a[href*="media_id="]');
+    return getFavoriteMediaIdFromUrl(link?.href || '');
+  }
+
+  function getFavoriteMediaIdFromInitialState() {
+    const initial = getInitialState();
+    const candidates = [
+      initial?.mediaId,
+      initial?.media_id,
+      initial?.fid,
+      initial?.favInfo?.mediaId,
+      initial?.favInfo?.media_id,
+      initial?.favInfo?.id,
+      initial?.mediaInfo?.mediaId,
+      initial?.mediaInfo?.media_id,
+      initial?.mediaInfo?.id,
+      initial?.favList?.mediaId,
+      initial?.favList?.media_id,
+      initial?.favList?.id,
+    ];
+
+    return Number(candidates.find(value => Number(value || 0)) || 0);
+  }
+
   function extractBvid(text) {
     const match = String(text || '').match(/BV[0-9A-Za-z]{8,14}/);
     return match ? match[0] : '';
@@ -2097,6 +2628,15 @@
 
   function normalizeText(text) {
     return String(text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function getCookieValue(name) {
+    const target = `${encodeURIComponent(name)}=`;
+    return document.cookie
+      .split(';')
+      .map(item => item.trim())
+      .find(item => item.startsWith(target))
+      ?.slice(target.length) || '';
   }
 
   function isElementVisible(element) {
@@ -2213,6 +2753,47 @@
         reason,
         page: safeDescribePageForDiagnostics(),
       },
+    });
+  }
+
+  function maybeLogEnhanceSchedule(delay) {
+    if (!isDebugEnabled()) {
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastEnhanceScheduleLogAt < 4000) {
+      return;
+    }
+
+    lastEnhanceScheduleLogAt = now;
+    logDebug('enhance scheduled', {
+      delay,
+      pageKind: getPageKindForDiagnostics(),
+      script: describeScriptDomForDiagnostics(),
+    });
+  }
+
+  function maybeLogVideoButtonPlacement(wrapper, anchor) {
+    if (!isDebugEnabled() || !(wrapper instanceof Element) || !(anchor instanceof Element)) {
+      return;
+    }
+
+    const signature = [
+      getElementPath(wrapper.parentElement),
+      getElementPath(wrapper),
+      getElementPath(anchor),
+    ].join('|');
+    if (signature === lastVideoButtonPlacementSignature) {
+      return;
+    }
+
+    lastVideoButtonPlacementSignature = signature;
+    logDebug('video toolbar button placed', {
+      wrapper: describeElementWithLayoutForDiagnostics(wrapper),
+      anchor: describeElementWithLayoutForDiagnostics(anchor),
+      toolbar: describeVideoToolbarForDiagnostics(),
+      script: describeScriptDomForDiagnostics(),
     });
   }
 
@@ -2381,6 +2962,7 @@
         bvid: button.dataset?.bvid || '',
         aid: button.dataset?.aid || '',
         cid: button.dataset?.cid || '',
+        mediaId: button.dataset?.mediaId || '',
         videoKey: button.dataset?.videoKey || '',
         videoTitle: button.dataset?.videoTitle || '',
       },
@@ -2412,6 +2994,8 @@
       title: describeDiagnosticElement(findFavoriteTitleArea(card)),
       subtitle: describeDiagnosticElement(findFavoriteSubtitleArea(card)),
       buttonCount: card.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length,
+      deleteButtonCount: card.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).length,
+      mediaId: getCurrentFavoriteMediaId(card),
       links: describeLinksForDiagnostics(card, 3),
     };
   }
@@ -2493,12 +3077,7 @@
   }
 
   function describePageForDiagnostics() {
-    const pageKind = {
-      videoLike: isVideoLikePage(),
-      watchlater: isWatchlaterPage(),
-      watchlaterPlayback: isWatchlaterPlaybackPage(),
-      favoriteList: isFavoriteListPage(),
-    };
+    const pageKind = getPageKindForDiagnostics();
 
     return {
       readyState: document.readyState,
@@ -2515,11 +3094,67 @@
         hash: location.hash,
       },
       canonical: sanitizeUrl(document.querySelector('link[rel="canonical"]')?.href || ''),
+      script: describeScriptDomForDiagnostics(),
       initialState: pageKind.videoLike ? describeInitialStateForDiagnostics() : null,
       videoToolbar: pageKind.videoLike ? describeVideoToolbarForDiagnostics() : null,
       watchlater: pageKind.watchlater ? describeWatchlaterDomForDiagnostics() : null,
       favoriteList: pageKind.favoriteList ? describeFavoriteListDomForDiagnostics() : null,
     };
+  }
+
+  function getPageKindForDiagnostics() {
+    return {
+      videoLike: isVideoLikePage(),
+      watchlater: isWatchlaterPage(),
+      watchlaterPlayback: isWatchlaterPlaybackPage(),
+      favoriteList: isFavoriteListPage(),
+    };
+  }
+
+  function describeScriptDomForDiagnostics() {
+    const styleElements = Array.from(document.querySelectorAll('style'))
+      .filter(style => String(style.textContent || '').includes(SCRIPT_PREFIX));
+    const wrappers = Array.from(document.querySelectorAll(`.${SCRIPT_PREFIX}-video-button-wrap`));
+    const looseVideoButtons = Array.from(document.querySelectorAll(`.${SCRIPT_PREFIX}-video-button`))
+      .filter(button => !button.closest(`.${SCRIPT_PREFIX}-video-button-wrap`));
+
+    return {
+      version: SCRIPT_VERSION,
+      pageLoadId: PAGE_LOAD_ID,
+      readyState: document.readyState,
+      debug: isDebugEnabled(),
+      scheduled: Boolean(scheduled),
+      observerRoot: describeDiagnosticElement(observerRoot),
+      retryCounts: {
+        videoToolbar: videoToolbarRetryCount,
+        watchlaterRoot: watchlaterRootRetryCount,
+        favoriteRoot: favoriteRootRetryCount,
+      },
+      counts: {
+        videoButtonWrap: wrappers.length,
+        floatingVideoButtonWrap: wrappers.filter(wrapper => wrapper.classList.contains(`${SCRIPT_PREFIX}-video-button-wrap--floating`)).length,
+        looseVideoButton: looseVideoButtons.length,
+        watchlaterButton: document.querySelectorAll(`.${SCRIPT_PREFIX}-watchlater-button`).length,
+        favoriteButton: document.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length,
+        favoriteDeleteButton: document.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).length,
+        shortcutMask: document.querySelectorAll(`.${SCRIPT_PREFIX}-shortcut-mask`).length,
+        toast: document.querySelectorAll(`.${SCRIPT_PREFIX}-toast`).length,
+        style: styleElements.length,
+      },
+      nodes: {
+        firstVideoButtonWrap: describeElementWithLayoutForDiagnostics(wrappers[0]),
+        toast: describeElementWithLayoutForDiagnostics(document.querySelector(`.${SCRIPT_PREFIX}-toast`)),
+      },
+      styleElements: styleElements.slice(0, 3).map(describeDiagnosticElement),
+    };
+  }
+
+  function querySelectorAllSafe(selector, root = document) {
+    try {
+      return Array.from(root.querySelectorAll(selector));
+    } catch (error) {
+      return [];
+    }
   }
 
   function describeInitialStateForDiagnostics() {
@@ -2590,6 +3225,18 @@
     }));
   }
 
+  function describeElementWithLayoutForDiagnostics(element) {
+    if (!(element instanceof Element)) {
+      return null;
+    }
+
+    return {
+      ...describeDiagnosticElement(element),
+      box: describeElementBoxForDiagnostics(element),
+      style: describeElementComputedStyleForDiagnostics(element),
+    };
+  }
+
   function describeElementBoxForDiagnostics(element) {
     if (!(element instanceof Element)) {
       return null;
@@ -2601,6 +3248,25 @@
       right: roundDiagnosticNumber(rect.right),
       width: roundDiagnosticNumber(rect.width),
       height: roundDiagnosticNumber(rect.height),
+    };
+  }
+
+  function describeElementComputedStyleForDiagnostics(element) {
+    if (!(element instanceof Element) || !element.isConnected) {
+      return null;
+    }
+
+    const style = getComputedStyle(element);
+    return {
+      display: style.display,
+      visibility: style.visibility,
+      opacity: style.opacity,
+      position: style.position,
+      zIndex: style.zIndex,
+      top: style.top,
+      height: style.height,
+      overflow: style.overflow,
+      pointerEvents: style.pointerEvents,
     };
   }
 
@@ -2664,6 +3330,7 @@
       '.bili-video-card',
       '.bili-video-card__title',
       '.bili-video-card__subtitle',
+      `.${SCRIPT_PREFIX}-favorite-delete-button`,
     ];
     const cards = collectVisibleFavoriteCards(root);
 
@@ -2673,6 +3340,12 @@
       cardSelector: FAVORITE_CARD_SELECTOR,
       cardCount: cards.length,
       buttonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length : 0,
+      deleteButtonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).length : 0,
+      mediaId: getCurrentFavoriteMediaId(),
+      canDelete: canManageCurrentFavoriteList(),
+      spaceMid: getCurrentSpaceMid(),
+      loggedInMid: getLoggedInMid(),
+      hasCsrf: Boolean(getCookieValue('bili_jct')),
       cards: cards.slice(0, 3).map(describeFavoriteCardForDiagnostics),
     };
   }
@@ -3014,6 +3687,20 @@
     }
     if (/HTTP 401|HTTP 403|未登录|权限/.test(message)) {
       return '没有权限读取字幕，请确认已登录 B 站';
+    }
+    return message;
+  }
+
+  function toReadableFavoriteDeleteError(error) {
+    const message = error?.message || String(error);
+    if (/CSRF|未登录|HTTP 401|HTTP 403|-101|-111/i.test(message)) {
+      return '没有权限删除，请确认已登录 B 站后刷新页面';
+    }
+    if (/收藏夹 ID|media_id|mediaId|fid/.test(message)) {
+      return '没有识别到当前收藏夹，请打开具体收藏夹后重试';
+    }
+    if (/avid|视频编号|aid/.test(message)) {
+      return '没有识别到视频编号';
     }
     return message;
   }
