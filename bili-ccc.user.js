@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bili-CCC
 // @namespace    https://github.com/local/bili-ccc
-// @version      0.1.45
-// @description  Bilibili Closed Captioning Copier: copy Bilibili video subtitles from video pages, watch-later lists, and favorite lists.
+// @version      0.1.56
+// @description  Copy subtitles from Bilibili pages and YouTube video pages.
 // @author       bili-ccc
 // @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
 // @match        https://www.bilibili.com/video/*
@@ -10,10 +10,13 @@
 // @match        https://www.bilibili.com/watchlater*
 // @match        https://www.bilibili.com/medialist/play/watchlater*
 // @match        https://space.bilibili.com/*/favlist*
+// @match        https://www.youtube.com/watch*
 // @connect      api.bilibili.com
 // @connect      www.bilibili.com
 // @connect      hdslb.com
 // @connect      *.hdslb.com
+// @connect      www.youtube.com
+// @connect      *.youtube.com
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -28,12 +31,13 @@
   'use strict';
 
   const SCRIPT_PREFIX = 'bili-ccc';
-  const SCRIPT_VERSION = '0.1.45';
+  const SCRIPT_VERSION = '0.1.56';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const PREFERRED_LANGUAGE = 'zh';
   const DEFAULT_DEBUG = false;
   const DEFAULT_VIDEO_BUTTON_MODE = 'full';
+  const DEFAULT_FAVORITE_DELETE_BUTTON_ENABLED = false;
   const VIDEO_BUTTON_MODES = ['full', 'icon', 'hidden'];
   const VIDEO_BUTTON_MODE_LABELS = {
     full: '显示图标和文字',
@@ -64,6 +68,9 @@
     '.bili-video-card',
   ].join(',');
   const WATCHLATER_DELETE_SELECTOR = '.video-card__delete';
+  const WATCHLATER_DELETE_ICON_STORAGE_KEY = 'watchlaterDeleteIconHtml';
+  const WATCHLATER_DELETE_ICON_MAX_LENGTH = 3000;
+  const FAVORITE_DELETE_BUTTON_ENABLED_KEY = 'favoriteDeleteButtonEnabled';
   const FAVORITE_VIDEO_RESOURCE_TYPE = 2;
   const TOPBAR_CONTENT_SELECTORS = [
     '#biliMainHeader',
@@ -118,6 +125,7 @@
       href: sanitizeUrl(location.href),
       shortcut: getShortcut(),
       videoButtonMode: getVideoButtonMode(),
+      favoriteDeleteButtonEnabled: isFavoriteDeleteButtonEnabled(),
       readyState: document.readyState,
       pageLoadId: PAGE_LOAD_ID,
     });
@@ -126,6 +134,7 @@
     bindKeyboardShortcut();
     observeDom();
     patchHistory();
+    bindYouTubeNavigation();
     scheduleEnhance();
     recordDiagnosticSnapshot('init', { force: true });
     setInterval(checkUrlChange, 1200);
@@ -187,6 +196,42 @@
         border-radius: 18px;
         background: #00aeec;
         box-shadow: 0 6px 18px rgba(0, 0, 0, .18);
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--floating.${SCRIPT_PREFIX}-video-button-wrap--youtube {
+        bottom: 88px;
+        background: #f00;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions {
+        height: 36px;
+        margin-left: 8px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions .${SCRIPT_PREFIX}-video-button {
+        height: 36px;
+        padding: 0 16px;
+        border-radius: 18px;
+        background: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, .05));
+        color: var(--yt-spec-text-primary, #0f0f0f);
+        font-family: Roboto, Arial, sans-serif;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 36px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions .${SCRIPT_PREFIX}-video-button:hover {
+        background: var(--yt-spec-button-chip-background-hover, rgba(0, 0, 0, .1));
+        color: var(--yt-spec-text-primary, #0f0f0f);
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions.${SCRIPT_PREFIX}-video-button-wrap--icon {
+        width: 36px;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions.${SCRIPT_PREFIX}-video-button-wrap--icon .${SCRIPT_PREFIX}-video-button {
+        width: 36px;
+        padding: 0;
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--floating.${SCRIPT_PREFIX}-video-button-wrap--icon {
@@ -288,6 +333,7 @@
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button svg {
         width: 18px;
         height: 18px;
+        transform: translateY(2px);
       }
 
       .video-card__left > .${SCRIPT_PREFIX}-watchlater-button:hover {
@@ -310,7 +356,7 @@
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-button {
         position: absolute;
         right: 0;
-        bottom: 1px;
+        bottom: -1px;
         z-index: 2;
         width: 18px;
         height: 18px;
@@ -338,7 +384,7 @@
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button {
         position: absolute;
         right: 0;
-        bottom: 1px;
+        bottom: -1px;
         z-index: 2;
         width: 18px;
         height: 18px;
@@ -352,6 +398,18 @@
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button svg {
         width: 18px;
         height: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button img,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button > i,
+      .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button > span {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        font-size: 18px;
+        line-height: 18px;
       }
 
       .${SCRIPT_PREFIX}-favorite-details > .${SCRIPT_PREFIX}-favorite-delete-button:hover {
@@ -568,6 +626,10 @@
       openVideoButtonModeDialog();
     });
 
+    GM_registerMenuCommand(`收藏页删除按钮：${isFavoriteDeleteButtonEnabled() ? '开' : '关'}（默认关）`, () => {
+      toggleFavoriteDeleteButtonEnabled();
+    });
+
     GM_registerMenuCommand(`调试记录：${isDebugEnabled() ? '开' : '关'}`, () => {
       const next = !isDebugEnabled();
       setValue('debug', String(next));
@@ -582,6 +644,32 @@
     GM_registerMenuCommand('调试：复制调试信息', async () => {
       await copyRecentCopyDiagnostics();
     });
+
+    if (isYouTubeHost()) {
+      GM_registerMenuCommand('调试：复制 YouTube 页面信息', async () => {
+        await copyYouTubePageDiagnostics();
+      });
+    }
+  }
+
+  function toggleFavoriteDeleteButtonEnabled() {
+    const next = !isFavoriteDeleteButtonEnabled();
+    setValue(FAVORITE_DELETE_BUTTON_ENABLED_KEY, String(next));
+
+    if (next) {
+      enhanceFavoriteList();
+    } else {
+      document
+        .querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`)
+        .forEach(removeFavoriteDeleteButton);
+    }
+
+    const message = `收藏页删除按钮已${next ? '开启' : '关闭'}。刷新页面后菜单文案会更新。`;
+    if (document.body) {
+      showToast(message);
+    } else {
+      alert(message);
+    }
   }
 
   function openVideoButtonModeDialog() {
@@ -867,6 +955,21 @@
     window.addEventListener('hashchange', checkUrlChange);
   }
 
+  function bindYouTubeNavigation() {
+    if (!isYouTubeHost()) {
+      return;
+    }
+
+    window.addEventListener('yt-navigate-finish', () => {
+      checkUrlChange();
+      scheduleEnhance(0);
+      recordDiagnosticSnapshot('youtube-navigate-finish', { force: true });
+    });
+    window.addEventListener('yt-page-data-updated', () => {
+      scheduleEnhance(300);
+    });
+  }
+
   function checkUrlChange() {
     if (location.href === lastUrl) {
       return;
@@ -956,6 +1059,24 @@
     if (!shouldShow) {
       existingWrap?.remove();
       existingLooseButton?.remove();
+      return;
+    }
+
+    if (isYouTubeVideoPage()) {
+      videoToolbarRetryCount = 0;
+      const wrapper = existingWrap || createVideoToolbarButtonWrap();
+      const button = wrapper.querySelector(`.${SCRIPT_PREFIX}-video-button`);
+      if (button) {
+        button.dataset.videoId = getYouTubeVideoId();
+      }
+      const actions = findYouTubeActionsContainer();
+      if (actions) {
+        placeYouTubeActionsButton(wrapper, actions);
+      } else {
+        placeYouTubeFloatingVideoButton(wrapper);
+      }
+      updateVideoButtonDisplay();
+      maybeLogYouTubeButtonPlacement(wrapper);
       return;
     }
 
@@ -1075,6 +1196,8 @@
 
   function placeVideoToolbarButton(wrapper, anchor) {
     wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--floating`);
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--youtube`);
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--youtube-actions`);
     wrapper.classList.add('video-toolbar-right-item');
     if (wrapper.nextElementSibling !== anchor) {
       anchor.insertAdjacentElement('beforebegin', wrapper);
@@ -1083,9 +1206,32 @@
 
   function placeFloatingVideoButton(wrapper) {
     wrapper.classList.remove('video-toolbar-right-item');
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--youtube`);
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--youtube-actions`);
     wrapper.classList.add(`${SCRIPT_PREFIX}-video-button-wrap--floating`);
     if (wrapper.parentElement !== document.body) {
       document.body.appendChild(wrapper);
+    }
+  }
+
+  function placeYouTubeFloatingVideoButton(wrapper) {
+    placeFloatingVideoButton(wrapper);
+    wrapper.classList.add(`${SCRIPT_PREFIX}-video-button-wrap--youtube`);
+  }
+
+  function findYouTubeActionsContainer() {
+    return querySelectorAllSafe(
+      'ytd-watch-metadata #actions #menu ytd-menu-renderer #top-level-buttons-computed'
+    ).find(isElementVisible) || null;
+  }
+
+  function placeYouTubeActionsButton(wrapper, actions) {
+    wrapper.classList.remove('video-toolbar-right-item');
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--floating`);
+    wrapper.classList.remove(`${SCRIPT_PREFIX}-video-button-wrap--youtube`);
+    wrapper.classList.add(`${SCRIPT_PREFIX}-video-button-wrap--youtube-actions`);
+    if (wrapper.parentElement !== actions) {
+      actions.appendChild(wrapper);
     }
   }
 
@@ -1230,7 +1376,8 @@
 
   function enhanceFavoriteListFromDom(root = getFavoriteListRoot()) {
     const cards = collectVisibleFavoriteCards(root);
-    const canDelete = canManageCurrentFavoriteList();
+    const deleteEnabled = isFavoriteDeleteButtonEnabled();
+    const canDelete = deleteEnabled && canManageCurrentFavoriteList();
     if (!canDelete) {
       root?.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).forEach(removeFavoriteDeleteButton);
     }
@@ -1275,6 +1422,7 @@
       cards: cards.length,
       added,
       deleteAdded,
+      deleteEnabled,
       canDelete,
       mediaId: getCurrentFavoriteMediaId(),
       href: sanitizeUrl(location.href),
@@ -1409,7 +1557,7 @@
     applyWatchlaterButtonIdentity(button, normalized);
     refreshFavoriteDeleteButtonMediaId(button);
     setFavoriteDeleteButtonState(button, 'idle');
-    button.innerHTML = DELETE_ICON;
+    button.innerHTML = getFavoriteDeleteIconHtml();
     button.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
@@ -1619,6 +1767,50 @@
     button.setAttribute('aria-label', title);
   }
 
+  function getFavoriteDeleteIconHtml() {
+    return sanitizeWatchlaterDeleteIconHtml(getValue(WATCHLATER_DELETE_ICON_STORAGE_KEY, '')) || DELETE_ICON;
+  }
+
+  function rememberWatchlaterDeleteIcon(control) {
+    const icon = findWatchlaterDeleteIconElement(control);
+    const iconHtml = sanitizeWatchlaterDeleteIconHtml(icon?.outerHTML || control?.innerHTML || '');
+    if (!iconHtml || iconHtml === getFavoriteDeleteIconHtml()) {
+      return;
+    }
+
+    setValue(WATCHLATER_DELETE_ICON_STORAGE_KEY, iconHtml);
+    logDebug('watchlater delete icon captured', {
+      control: describeDiagnosticElement(control),
+    });
+  }
+
+  function findWatchlaterDeleteIconElement(control) {
+    if (!(control instanceof Element)) {
+      return null;
+    }
+
+    return control.matches('svg, img, i, [class*="icon"]')
+      ? control
+      : control.querySelector('svg, img, i, [class*="icon"]');
+  }
+
+  function sanitizeWatchlaterDeleteIconHtml(html) {
+    const text = String(html || '').trim();
+    if (!text || text.length > WATCHLATER_DELETE_ICON_MAX_LENGTH) {
+      return '';
+    }
+
+    if (!/^<(svg|img|i|span)\b/i.test(text)) {
+      return '';
+    }
+
+    if (/<(?:script|style|iframe|object|embed)\b|\son\w+\s*=|javascript:/i.test(text)) {
+      return '';
+    }
+
+    return text;
+  }
+
   function insertWatchlaterButton(item, identity) {
     const card = findWatchlaterCard(item) || item;
     if (findWatchlaterButton(card)) {
@@ -1627,6 +1819,10 @@
 
     const button = createWatchlaterButton(identity);
     const anchor = findDeleteControl(card);
+    if (anchor) {
+      rememberWatchlaterDeleteIcon(anchor);
+    }
+
     if (anchor?.parentElement) {
       insertNearWatchlaterDeleteControl(anchor, button);
       logDebug('watchlater button inserted after delete control', {
@@ -1910,8 +2106,12 @@
       return;
     }
 
-    const context = createCopyContext('current-page', button);
+    const context = createCopyContext(isYouTubeVideoPage() ? 'youtube-current-page' : 'current-page', button);
     await runCopy(async () => {
+      if (isYouTubeVideoPage()) {
+        return copyYouTubeCurrentPageSubtitles(context);
+      }
+
       const identity = await getCurrentVideoIdentity(context);
       traceCopy(context, 'current page identity resolved', {
         identity: summarizeIdentity(identity),
@@ -1946,7 +2146,7 @@
       .then(task)
       .then(result => {
         setButtonState(button, 'success');
-        showToast(`已复制字幕：${result.title || result.bvid}（${result.lineCount} 行）`);
+        showToast(`已复制字幕：${result.title || result.bvid || result.videoId}（${result.lineCount} 行）`);
         traceCopy(context, 'copy success', result);
         return result;
       })
@@ -2009,6 +2209,400 @@
       title: identity.title,
       lineCount: body.length,
     };
+  }
+
+  async function copyYouTubeCurrentPageSubtitles(context) {
+    const videoId = getYouTubeVideoId();
+    if (!videoId) {
+      throw new Error('未识别到 YouTube 视频编号');
+    }
+
+    const snapshot = await waitForYouTubePlayerResponse(videoId, context);
+    const response = snapshot.response;
+    const responseVideoId = String(response?.videoDetails?.videoId || '');
+    if (responseVideoId !== videoId) {
+      throw new Error('YouTube 播放器状态尚未切换到当前视频，请稍后重试');
+    }
+
+    const renderer = response?.captions?.playerCaptionsTracklistRenderer;
+    const tracks = Array.isArray(renderer?.captionTracks)
+      ? renderer.captionTracks.filter(track => track?.baseUrl)
+      : [];
+    traceCopy(context, 'youtube subtitle tracks resolved', {
+      videoId,
+      responseSource: snapshot.source,
+      responseVideoId,
+      trackCount: tracks.length,
+      tracks: summarizeYouTubeSubtitleTracks(tracks),
+      playabilityStatus: response?.playabilityStatus?.status || '',
+    });
+
+    let body = [];
+    if (tracks.length) {
+      const originalLanguage = getYouTubeOriginalLanguage(response, renderer);
+      const track = chooseYouTubeSubtitleTrack(tracks, originalLanguage);
+      traceCopy(context, 'youtube subtitle selected', {
+        videoId,
+        originalLanguage,
+        track: summarizeYouTubeSubtitleTrack(track),
+      });
+      body = await fetchYouTubeSubtitleBody(track, context);
+    } else {
+      traceCopy(context, 'youtube subtitle tracks empty, trying native transcript panel', {
+        videoId,
+      });
+      try {
+        body = await fetchYouTubeTranscriptDomBody(context);
+      } catch (error) {
+        traceCopy(context, 'youtube empty-track native transcript panel failed', {
+          videoId,
+          message: error?.message || String(error),
+        });
+        const reason = normalizeText(response?.playabilityStatus?.reason || '');
+        throw new Error(reason || `此 YouTube 视频没有可复制的字幕轨道：${error?.message || String(error)}`);
+      }
+    }
+
+    if (!body.length) {
+      throw new Error('YouTube 字幕内容为空');
+    }
+
+    const text = formatSubtitleBody(body);
+    traceCopy(context, 'youtube subtitle body formatted', {
+      videoId,
+      lineCount: body.length,
+      format: 'plain',
+      textLength: text.length,
+    });
+    await writeClipboard(text);
+
+    return {
+      videoId,
+      title: normalizeText(response?.videoDetails?.title || document.title.replace(/\s*-\s*YouTube\s*$/, '')),
+      lineCount: body.length,
+    };
+  }
+
+  async function waitForYouTubePlayerResponse(videoId, context) {
+    let lastSnapshot = getYouTubePlayerResponseSnapshot(videoId);
+    for (let attempt = 0; attempt < 8 && !lastSnapshot.response; attempt += 1) {
+      await delay(250);
+      lastSnapshot = getYouTubePlayerResponseSnapshot(videoId);
+    }
+
+    traceCopy(context, 'youtube player response resolved', {
+      videoId,
+      source: lastSnapshot.source,
+      matched: Boolean(lastSnapshot.response),
+      candidates: lastSnapshot.candidates,
+    });
+    if (!lastSnapshot.response) {
+      throw new Error('没有读取到当前 YouTube 播放器字幕信息，请稍后重试');
+    }
+    return lastSnapshot;
+  }
+
+  function getYouTubePlayerResponseSnapshot(targetVideoId = getYouTubeVideoId()) {
+    const pageWindow = getPageWindow();
+    const player = pageWindow?.document?.getElementById('movie_player') || document.getElementById('movie_player');
+    const candidates = [];
+
+    try {
+      if (typeof player?.getPlayerResponse === 'function') {
+        candidates.push({ source: 'movie_player.getPlayerResponse', response: player.getPlayerResponse() });
+      }
+    } catch (error) {
+      candidates.push({ source: 'movie_player.getPlayerResponse', error: error?.message || String(error) });
+    }
+
+    candidates.push({ source: 'ytInitialPlayerResponse', response: pageWindow?.ytInitialPlayerResponse });
+    const playerArgs = pageWindow?.ytplayer?.config?.args || {};
+    candidates.push({ source: 'ytplayer.config.args.raw_player_response', response: playerArgs.raw_player_response });
+    candidates.push({
+      source: 'ytplayer.config.args.player_response',
+      response: parseJsonObject(playerArgs.player_response),
+    });
+
+    const summaries = candidates.map(candidate => ({
+      source: candidate.source,
+      videoId: String(candidate.response?.videoDetails?.videoId || ''),
+      hasCaptions: Boolean(candidate.response?.captions?.playerCaptionsTracklistRenderer),
+      trackCount: Array.isArray(candidate.response?.captions?.playerCaptionsTracklistRenderer?.captionTracks)
+        ? candidate.response.captions.playerCaptionsTracklistRenderer.captionTracks.length
+        : 0,
+      error: candidate.error || '',
+    }));
+    const matched = candidates.find(candidate => {
+      const candidateVideoId = String(candidate.response?.videoDetails?.videoId || '');
+      return candidate.response && candidateVideoId && candidateVideoId === targetVideoId;
+    });
+
+    return {
+      source: matched?.source || '',
+      response: matched?.response || null,
+      candidates: summaries,
+    };
+  }
+
+  function getPageWindow() {
+    return typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+  }
+
+  function parseJsonObject(value) {
+    if (value && typeof value === 'object') {
+      return value;
+    }
+    if (typeof value !== 'string' || !value.trim()) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function getYouTubeOriginalLanguage(response, renderer) {
+    const direct =
+      response?.videoDetails?.defaultAudioLanguage ||
+      response?.microformat?.playerMicroformatRenderer?.defaultAudioLanguage ||
+      '';
+    if (direct) {
+      return normalizeYouTubeLanguageCode(direct);
+    }
+
+    const audioTracks = Array.isArray(renderer?.audioTracks) ? renderer.audioTracks : [];
+    const defaultIndex = Number(renderer?.defaultAudioTrackIndex || 0);
+    const audioTrackId = audioTracks[defaultIndex]?.audioTrackId || audioTracks[0]?.audioTrackId || '';
+    return normalizeYouTubeLanguageCode(String(audioTrackId).split('.')[0]);
+  }
+
+  function chooseYouTubeSubtitleTrack(tracks, originalLanguage) {
+    return tracks
+      .map((track, index) => ({
+        track,
+        score: scoreYouTubeSubtitleTrack(track, originalLanguage) - index / 100,
+      }))
+      .sort((a, b) => b.score - a.score)[0].track;
+  }
+
+  function scoreYouTubeSubtitleTrack(track, originalLanguage) {
+    const language = normalizeYouTubeLanguageCode(track?.languageCode);
+    const manualBonus = track?.kind === 'asr' ? 0 : 30;
+    if (language === 'zh' || language.startsWith('zh-')) {
+      return 400 + manualBonus;
+    }
+    if (originalLanguage && (language === originalLanguage || language.startsWith(`${originalLanguage}-`))) {
+      return 300 + manualBonus;
+    }
+    if (language === 'en' || language.startsWith('en-')) {
+      return 200 + manualBonus;
+    }
+    return 100 + manualBonus;
+  }
+
+  function normalizeYouTubeLanguageCode(language) {
+    return String(language || '').trim().toLowerCase().replace(/_/g, '-');
+  }
+
+  async function fetchYouTubeSubtitleBody(track, context) {
+    if (/[?&]exp=xpe(?:&|$)/.test(track?.baseUrl || '')) {
+      traceCopy(context, 'youtube proof-token subtitle routed to native transcript fallback', {
+        track: summarizeYouTubeSubtitleTrack(track),
+      });
+      return fetchYouTubeTranscriptDomBody(context);
+    }
+
+    let timedTextError = null;
+    const jsonUrl = getYouTubeSubtitleUrl(track?.baseUrl, 'json3');
+    try {
+      const payload = await requestJson(jsonUrl, context);
+      const body = extractYouTubeJson3Body(payload);
+      traceCopy(context, 'youtube json3 subtitle parsed', {
+        url: sanitizeUrl(jsonUrl),
+        lineCount: body.length,
+      });
+      if (body.length) {
+        return body;
+      }
+    } catch (error) {
+      timedTextError = error;
+      traceCopy(context, 'youtube json3 subtitle failed', {
+        url: sanitizeUrl(jsonUrl),
+        message: error?.message || String(error),
+      });
+    }
+
+    const xmlUrl = getYouTubeSubtitleUrl(track?.baseUrl, '');
+    try {
+      const payload = await requestText(xmlUrl, context);
+      const body = extractYouTubeXmlBody(payload);
+      traceCopy(context, 'youtube xml subtitle parsed', {
+        url: sanitizeUrl(xmlUrl),
+        lineCount: body.length,
+      });
+      if (body.length) {
+        return body;
+      }
+    } catch (error) {
+      timedTextError = error;
+      traceCopy(context, 'youtube xml subtitle failed', {
+        url: sanitizeUrl(xmlUrl),
+        message: error?.message || String(error),
+      });
+    }
+
+    try {
+      const body = await fetchYouTubeTranscriptDomBody(context);
+      if (body.length) {
+        return body;
+      }
+    } catch (error) {
+      traceCopy(context, 'youtube native transcript panel fallback failed', {
+        message: error?.message || String(error),
+      });
+      const needsProof =
+        /HTTP 401|HTTP 403/.test(timedTextError?.message || '') ||
+        /[?&]exp=xpe(?:&|$)/.test(track?.baseUrl || '');
+      if (needsProof) {
+        throw new Error(`YouTube 字幕需要额外验证，页面文字记录回退也失败：${error?.message || String(error)}`);
+      }
+      throw timedTextError || error;
+    }
+
+    throw new Error('YouTube 字幕内容为空');
+  }
+
+  async function fetchYouTubeTranscriptDomBody(context) {
+    let body = extractYouTubeTranscriptDomBody();
+    if (body.length) {
+      traceCopy(context, 'youtube native transcript panel already available', {
+        lineCount: body.length,
+      });
+      return body;
+    }
+
+    const button = findYouTubeTranscriptOpenButton();
+    if (!(button instanceof Element) || typeof button.click !== 'function') {
+      throw new Error('没有找到 YouTube 的“内容转文字”按钮');
+    }
+
+    traceCopy(context, 'youtube native transcript panel opening', {
+      button: describeDiagnosticElement(button),
+    });
+    button.click();
+
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await delay(200);
+      body = extractYouTubeTranscriptDomBody();
+      if (body.length) {
+        traceCopy(context, 'youtube native transcript panel parsed', {
+          attempt: attempt + 1,
+          lineCount: body.length,
+        });
+        return body;
+      }
+    }
+
+    throw new Error('YouTube 文字记录面板打开后没有渲染字幕行');
+  }
+
+  function findYouTubeTranscriptOpenButton() {
+    const buttons = querySelectorAllSafe('ytd-video-description-transcript-section-renderer button');
+    return buttons.find(isElementVisible) || buttons.find(button => button.isConnected) || null;
+  }
+
+  function extractYouTubeTranscriptDomBody() {
+    const panels = querySelectorAllSafe(
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"], ' +
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-transcript"]'
+    );
+    const panel =
+      panels.find(element => element.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED') ||
+      panels.find(isElementVisible) ||
+      null;
+    if (!(panel instanceof Element)) {
+      return [];
+    }
+
+    return querySelectorAllSafe('.segment-text', panel)
+      .map(element => normalizeYouTubeCaptionText(element.textContent || ''))
+      .filter(Boolean);
+  }
+
+  function getYouTubeSubtitleUrl(baseUrl, format) {
+    const url = new URL(normalizeSubtitleUrl(baseUrl), location.href);
+    if (format) {
+      url.searchParams.set('fmt', format);
+    } else {
+      url.searchParams.delete('fmt');
+    }
+    return url.toString();
+  }
+
+  function extractYouTubeJson3Body(payload) {
+    const events = Array.isArray(payload?.events) ? payload.events : [];
+    return events
+      .map(event => {
+        if (Array.isArray(event?.segs)) {
+          return event.segs.map(segment => String(segment?.utf8 || '')).join('');
+        }
+        return String(event?.utf8 || '');
+      })
+      .map(normalizeYouTubeCaptionText)
+      .filter(Boolean);
+  }
+
+  function extractYouTubeXmlBody(payload) {
+    const source = String(payload || '');
+    if (!source.trim()) {
+      return [];
+    }
+
+    return Array.from(source.matchAll(/<(text|p)\b[^>]*>([\s\S]*?)<\/\1>/gi))
+      .map(match => match[2].replace(/<[^>]*>/g, ''))
+      .map(decodeYouTubeXmlEntities)
+      .map(normalizeYouTubeCaptionText)
+      .filter(Boolean);
+  }
+
+  function decodeYouTubeXmlEntities(text) {
+    const namedEntities = {
+      amp: '&',
+      apos: "'",
+      gt: '>',
+      lt: '<',
+      quot: '"',
+    };
+
+    return String(text || '')
+      .replace(/&#x([0-9a-f]+);/gi, (match, value) => safeCodePoint(Number.parseInt(value, 16), match))
+      .replace(/&#(\d+);/g, (match, value) => safeCodePoint(Number.parseInt(value, 10), match))
+      .replace(/&(amp|apos|gt|lt|quot);/gi, (match, name) => namedEntities[name.toLowerCase()] || match);
+  }
+
+  function safeCodePoint(value, fallback) {
+    try {
+      return Number.isInteger(value) && value >= 0 && value <= 0x10ffff
+        ? String.fromCodePoint(value)
+        : fallback;
+    } catch (error) {
+      return fallback;
+    }
+  }
+
+  function normalizeYouTubeCaptionText(text) {
+    return String(text || '')
+      .replace(/\u200b/g, '')
+      .replace(/\n+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function delay(milliseconds) {
+    return new Promise(resolve => setTimeout(resolve, milliseconds));
   }
 
   async function getCurrentVideoIdentity(context) {
@@ -2265,14 +2859,16 @@
         headers,
         body,
       });
+      const errorDetail = response.ok ? '' : summarizeHttpErrorBody(await response.text());
       traceCopy(context, 'fetch response', {
         url: sanitizeUrl(normalizedUrl),
         status: response.status,
         ok: response.ok,
         method,
+        errorDetail,
       });
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+        throw createHttpStatusError(response.status, errorDetail);
       }
       return await response.json();
     } catch (fetchError) {
@@ -2316,16 +2912,25 @@
         headers,
         data: options.body ?? undefined,
         onload: response => {
+          const rawResponseText = String(
+            response.responseText ??
+            (typeof response.response === 'string' ? response.response : '') ??
+            ''
+          );
+          const errorDetail = response.status >= 200 && response.status < 300
+            ? ''
+            : summarizeHttpErrorBody(rawResponseText);
           traceCopy(context, 'GM_xmlhttpRequest response', {
             url: sanitizeUrl(url),
             status: response.status,
             finalUrl: sanitizeUrl(response.finalUrl || url),
             responseType: typeof response.response,
-            textLength: response.responseText?.length || 0,
+            textLength: rawResponseText.length,
             method,
+            errorDetail,
           });
           if (response.status < 200 || response.status >= 300) {
-            reject(new Error(`HTTP ${response.status}`));
+            reject(createHttpStatusError(response.status, errorDetail));
             return;
           }
 
@@ -2335,7 +2940,7 @@
           }
 
           try {
-            resolve(JSON.parse(response.responseText));
+            resolve(JSON.parse(rawResponseText));
           } catch (error) {
             reject(error);
           }
@@ -2351,6 +2956,127 @@
         },
         ontimeout: () => {
           traceCopy(context, 'GM_xmlhttpRequest timeout', { url: sanitizeUrl(url) });
+          reject(new Error(`网络请求超时：${sanitizeUrl(url)}`));
+        },
+      });
+    });
+  }
+
+  function summarizeHttpErrorBody(rawBody) {
+    const text = String(rawBody || '').trim();
+    if (!text) {
+      return '';
+    }
+
+    try {
+      const payload = JSON.parse(text);
+      const detail =
+        payload?.error?.message ||
+        payload?.error?.status ||
+        payload?.message ||
+        payload?.status ||
+        '';
+      if (detail) {
+        return normalizeText(detail).slice(0, 300);
+      }
+    } catch (error) {
+      // Fall through to a short plain-text summary.
+    }
+
+    return normalizeText(text.replace(/<[^>]*>/g, ' ')).slice(0, 300);
+  }
+
+  function createHttpStatusError(status, detail) {
+    return new Error(`HTTP ${status}${detail ? `：${detail}` : ''}`);
+  }
+
+  async function requestText(url, context, options = {}) {
+    const normalizedUrl = normalizeSubtitleUrl(url);
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = options.headers || {};
+    const body = options.body ?? null;
+    const useGmFirst = shouldUseGmRequestFirst(normalizedUrl);
+    traceCopy(context, 'text request start', {
+      url: sanitizeUrl(normalizedUrl),
+      mode: useGmFirst ? 'GM_xmlhttpRequest' : 'fetch',
+      method,
+    });
+    if (useGmFirst) {
+      return gmRequestText(normalizedUrl, context, { method, headers, body });
+    }
+
+    try {
+      const response = await fetch(normalizedUrl, {
+        method,
+        credentials: 'include',
+        cache: 'no-cache',
+        mode: 'cors',
+        headers,
+        body,
+      });
+      traceCopy(context, 'text fetch response', {
+        url: sanitizeUrl(normalizedUrl),
+        status: response.status,
+        ok: response.ok,
+        method,
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return await response.text();
+    } catch (fetchError) {
+      traceCopy(context, 'text fetch failed, fallback to GM_xmlhttpRequest', {
+        url: sanitizeUrl(normalizedUrl),
+        method,
+        message: fetchError?.message || String(fetchError),
+      });
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        throw fetchError;
+      }
+      return gmRequestText(normalizedUrl, context, { method, headers, body });
+    }
+  }
+
+  function gmRequestText(url, context, options = {}) {
+    const method = String(options.method || 'GET').toUpperCase();
+    const headers = {
+      Accept: 'text/xml, text/plain, */*',
+      ...(options.headers || {}),
+    };
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method,
+        url,
+        responseType: 'text',
+        withCredentials: true,
+        timeout: 20000,
+        headers,
+        data: options.body ?? undefined,
+        onload: response => {
+          traceCopy(context, 'GM_xmlhttpRequest text response', {
+            url: sanitizeUrl(url),
+            status: response.status,
+            finalUrl: sanitizeUrl(response.finalUrl || url),
+            textLength: response.responseText?.length || 0,
+            method,
+          });
+          if (response.status < 200 || response.status >= 300) {
+            reject(new Error(`HTTP ${response.status}`));
+            return;
+          }
+          resolve(String(response.responseText ?? response.response ?? ''));
+        },
+        onerror: response => {
+          traceCopy(context, 'GM_xmlhttpRequest text failed', {
+            url: sanitizeUrl(url),
+            status: response?.status,
+            error: response?.error,
+            finalUrl: sanitizeUrl(response?.finalUrl || url),
+          });
+          reject(new Error(`网络请求失败：${sanitizeUrl(url)}${response?.status ? ` HTTP ${response.status}` : ''}`));
+        },
+        ontimeout: () => {
+          traceCopy(context, 'GM_xmlhttpRequest text timeout', { url: sanitizeUrl(url) });
           reject(new Error(`网络请求超时：${sanitizeUrl(url)}`));
         },
       });
@@ -2456,10 +3182,30 @@
 
   function isVideoLikePage() {
     return Boolean(
-      extractBvid(location.href) ||
+      isYouTubeVideoPage() ||
+        extractBvid(location.href) ||
         /\/video\//.test(location.pathname) ||
         isWatchlaterPlaybackPage()
     );
+  }
+
+  function isYouTubeHost() {
+    return /(^|\.)youtube\.com$/i.test(location.hostname);
+  }
+
+  function isYouTubeVideoPage() {
+    return isYouTubeHost() && location.pathname === '/watch' && Boolean(getYouTubeVideoId());
+  }
+
+  function getYouTubeVideoId(url = location.href) {
+    try {
+      const parsed = new URL(url, location.href);
+      return parsed.hostname.match(/(^|\.)youtube\.com$/i) && parsed.pathname === '/watch'
+        ? String(parsed.searchParams.get('v') || '').trim()
+        : '';
+    } catch (error) {
+      return '';
+    }
   }
 
   function isWatchlaterPlaybackPage() {
@@ -2678,6 +3424,24 @@
       .map(summarizeSubtitle);
   }
 
+  function summarizeYouTubeSubtitleTrack(track) {
+    const name = track?.name?.simpleText || track?.name?.runs?.map(run => run?.text || '').join('') || '';
+    return {
+      languageCode: track?.languageCode || '',
+      name: normalizeText(name).slice(0, 120),
+      kind: track?.kind || '',
+      vssId: track?.vssId || '',
+      isTranslatable: Boolean(track?.isTranslatable),
+      url: sanitizeUrl(track?.baseUrl || ''),
+    };
+  }
+
+  function summarizeYouTubeSubtitleTracks(tracks) {
+    return (Array.isArray(tracks) ? tracks : [])
+      .slice(0, 12)
+      .map(summarizeYouTubeSubtitleTrack);
+  }
+
   function createCopyContext(source, button, initialIdentity) {
     const context = {
       id: copySequence += 1,
@@ -2793,6 +3557,25 @@
       wrapper: describeElementWithLayoutForDiagnostics(wrapper),
       anchor: describeElementWithLayoutForDiagnostics(anchor),
       toolbar: describeVideoToolbarForDiagnostics(),
+      script: describeScriptDomForDiagnostics(),
+    });
+  }
+
+  function maybeLogYouTubeButtonPlacement(wrapper) {
+    if (!isDebugEnabled() || !(wrapper instanceof Element)) {
+      return;
+    }
+
+    const signature = `youtube|${getElementPath(wrapper.parentElement)}|${getElementPath(wrapper)}`;
+    if (signature === lastVideoButtonPlacementSignature) {
+      return;
+    }
+
+    lastVideoButtonPlacementSignature = signature;
+    logDebug('youtube video button placed', {
+      videoId: getYouTubeVideoId(),
+      wrapper: describeElementWithLayoutForDiagnostics(wrapper),
+      youtube: describeYouTubePageForDiagnostics(),
       script: describeScriptDomForDiagnostics(),
     });
   }
@@ -2962,6 +3745,7 @@
         bvid: button.dataset?.bvid || '',
         aid: button.dataset?.aid || '',
         cid: button.dataset?.cid || '',
+        videoId: button.dataset?.videoId || '',
         mediaId: button.dataset?.mediaId || '',
         videoKey: button.dataset?.videoKey || '',
         videoTitle: button.dataset?.videoTitle || '',
@@ -3051,6 +3835,31 @@
     showToast(`已复制 ${report.entries.length} 条调试信息`);
   }
 
+  async function copyYouTubePageDiagnostics() {
+    ensureDiagnosticsLoaded();
+    const report = {
+      version: SCRIPT_VERSION,
+      generatedAt: new Date().toISOString(),
+      href: sanitizeUrl(location.href),
+      title: document.title,
+      pageLoadId: PAGE_LOAD_ID,
+      youtube: isYouTubeVideoPage()
+        ? describeYouTubePageForDiagnostics()
+        : {
+            error: '当前页面不是可识别的 YouTube 普通视频页',
+            host: location.hostname,
+            pathname: location.pathname,
+          },
+      script: describeScriptDomForDiagnostics(),
+      recentCopyEntries: copyDiagnostics
+        .filter(entry => entry?.type === 'copy' && entry?.source === 'youtube-current-page')
+        .slice(-40),
+    };
+
+    await writeClipboard(JSON.stringify(report, null, 2));
+    showToast('已复制 YouTube 页面诊断信息');
+  }
+
   function getRecentDiagnosticSnapshots(limit = 12) {
     return copyDiagnostics
       .filter(entry => entry?.type === 'snapshot')
@@ -3095,8 +3904,9 @@
       },
       canonical: sanitizeUrl(document.querySelector('link[rel="canonical"]')?.href || ''),
       script: describeScriptDomForDiagnostics(),
-      initialState: pageKind.videoLike ? describeInitialStateForDiagnostics() : null,
-      videoToolbar: pageKind.videoLike ? describeVideoToolbarForDiagnostics() : null,
+      initialState: pageKind.videoLike && !pageKind.youtubeVideo ? describeInitialStateForDiagnostics() : null,
+      videoToolbar: pageKind.videoLike && !pageKind.youtubeVideo ? describeVideoToolbarForDiagnostics() : null,
+      youtube: pageKind.youtubeVideo ? describeYouTubePageForDiagnostics() : null,
       watchlater: pageKind.watchlater ? describeWatchlaterDomForDiagnostics() : null,
       favoriteList: pageKind.favoriteList ? describeFavoriteListDomForDiagnostics() : null,
     };
@@ -3105,6 +3915,7 @@
   function getPageKindForDiagnostics() {
     return {
       videoLike: isVideoLikePage(),
+      youtubeVideo: isYouTubeVideoPage(),
       watchlater: isWatchlaterPage(),
       watchlaterPlayback: isWatchlaterPlaybackPage(),
       favoriteList: isFavoriteListPage(),
@@ -3123,6 +3934,7 @@
       pageLoadId: PAGE_LOAD_ID,
       readyState: document.readyState,
       debug: isDebugEnabled(),
+      videoButtonMode: getVideoButtonMode(),
       scheduled: Boolean(scheduled),
       observerRoot: describeDiagnosticElement(observerRoot),
       retryCounts: {
@@ -3172,6 +3984,73 @@
       videoData: summarizeStateVideoForDiagnostics(videoData),
       pagesCount: countArray(initial?.pages || videoData?.pages),
     };
+  }
+
+  function describeYouTubePageForDiagnostics() {
+    const videoId = getYouTubeVideoId();
+    const snapshot = getYouTubePlayerResponseSnapshot(videoId);
+    const renderer = snapshot.response?.captions?.playerCaptionsTracklistRenderer;
+    const tracks = Array.isArray(renderer?.captionTracks) ? renderer.captionTracks : [];
+    const player = document.getElementById('movie_player');
+
+    return {
+      videoId,
+      player: describeDiagnosticElement(player),
+      responseSource: snapshot.source,
+      responseVideoId: snapshot.response?.videoDetails?.videoId || '',
+      title: normalizeText(snapshot.response?.videoDetails?.title || '').slice(0, 160),
+      originalLanguage: getYouTubeOriginalLanguage(snapshot.response, renderer),
+      playabilityStatus: snapshot.response?.playabilityStatus?.status || '',
+      trackCount: tracks.length,
+      tracks: summarizeYouTubeSubtitleTracks(tracks),
+      candidates: snapshot.candidates,
+      transcriptDom: describeYouTubeTranscriptDomForDiagnostics(),
+      actions: describeYouTubeActionsForDiagnostics(),
+    };
+  }
+
+  function describeYouTubeTranscriptDomForDiagnostics() {
+    const panels = querySelectorAllSafe(
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"], ' +
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-transcript"]'
+    );
+    const expandedPanel = panels.find(
+      panel => panel.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED'
+    );
+
+    return {
+      triggerButtonCount: querySelectorAllSafe('ytd-video-description-transcript-section-renderer button').length,
+      panelCount: panels.length,
+      expandedPanel: describeDiagnosticElement(expandedPanel),
+      expandedSegmentCount: expandedPanel
+        ? querySelectorAllSafe('.segment-text', expandedPanel).length
+        : 0,
+    };
+  }
+
+  function describeYouTubeActionsForDiagnostics() {
+    const selectors = [
+      'ytd-watch-metadata',
+      '#above-the-fold',
+      '#actions',
+      '#actions-inner',
+      '#menu',
+      'ytd-menu-renderer #top-level-buttons-computed',
+      '#top-level-buttons-computed',
+    ];
+
+    return selectors.map(selector => {
+      const elements = querySelectorAllSafe(selector).slice(0, 3);
+      return {
+        selector,
+        count: querySelectorAllSafe(selector).length,
+        elements: elements.map(element => ({
+          element: describeElementWithLayoutForDiagnostics(element),
+          childCount: element.children.length,
+          visibleChildren: describeToolbarChildrenForDiagnostics(element),
+        })),
+      };
+    });
   }
 
   function summarizeStateVideoForDiagnostics(source) {
@@ -3321,6 +4200,7 @@
 
   function describeFavoriteListDomForDiagnostics() {
     const root = getFavoriteListRoot();
+    const deleteEnabled = isFavoriteDeleteButtonEnabled();
     const selectors = [
       '#app',
       'main.space-main.route_favlist',
@@ -3342,7 +4222,8 @@
       buttonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-button`).length : 0,
       deleteButtonCount: root ? root.querySelectorAll(`.${SCRIPT_PREFIX}-favorite-delete-button`).length : 0,
       mediaId: getCurrentFavoriteMediaId(),
-      canDelete: canManageCurrentFavoriteList(),
+      deleteEnabled,
+      canDelete: deleteEnabled && canManageCurrentFavoriteList(),
       spaceMid: getCurrentSpaceMid(),
       loggedInMid: getLoggedInMid(),
       hasCsrf: Boolean(getCookieValue('bili_jct')),
@@ -3479,6 +4360,10 @@
 
   function getVideoButtonMode() {
     return normalizeVideoButtonMode(getValue('videoButtonMode', DEFAULT_VIDEO_BUTTON_MODE)) || DEFAULT_VIDEO_BUTTON_MODE;
+  }
+
+  function isFavoriteDeleteButtonEnabled() {
+    return String(getValue(FAVORITE_DELETE_BUTTON_ENABLED_KEY, String(DEFAULT_FAVORITE_DELETE_BUTTON_ENABLED))) === 'true';
   }
 
   function normalizeVideoButtonMode(input) {
@@ -3679,6 +4564,9 @@
 
   function toReadableError(error) {
     const message = error?.message || String(error);
+    if (/YouTube|文字记录/i.test(message)) {
+      return message;
+    }
     if (/subtitle|字幕地址为空/i.test(message)) {
       return '没有找到字幕地址';
     }
