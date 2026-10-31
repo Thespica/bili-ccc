@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili-CCC
 // @namespace    https://github.com/local/bili-ccc
-// @version      0.2.2
+// @version      0.2.4
 // @description  Copy subtitles from Bilibili pages and YouTube video pages.
 // @author       bili-ccc
 // @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
@@ -33,7 +33,7 @@
   // ── 配置与状态 ──
 
   const SCRIPT_PREFIX = 'bili-ccc';
-  const SCRIPT_VERSION = '0.2.2';
+  const SCRIPT_VERSION = '0.2.4';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const DEFAULT_VIDEO_BUTTON_MODE = 'full';
@@ -185,6 +185,7 @@
       .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button:hover,
       .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button:active,
       .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button[data-state="success"],
+      .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button[data-state="empty"],
       .${SCRIPT_PREFIX}-video-button-wrap--floating .${SCRIPT_PREFIX}-video-button[data-state="error"] {
         color: #fff;
       }
@@ -206,6 +207,7 @@
         color: #2ac864;
       }
 
+      .${SCRIPT_PREFIX}-video-button[data-state="empty"],
       .${SCRIPT_PREFIX}-video-button[data-state="error"] {
         color: #ff6699;
       }
@@ -317,6 +319,7 @@
 
       .${SCRIPT_PREFIX}-watchlater-button[data-state="loading"] { color: #00aeec !important; }
       .${SCRIPT_PREFIX}-watchlater-button[data-state="success"] { color: #2ac864 !important; }
+      .${SCRIPT_PREFIX}-watchlater-button[data-state="empty"],
       .${SCRIPT_PREFIX}-watchlater-button[data-state="error"] { color: #ff6699 !important; }
 
       .${SCRIPT_PREFIX}-toast {
@@ -392,6 +395,26 @@
         color: #61666d;
       }
 
+      .${SCRIPT_PREFIX}-content-options {
+        display: grid;
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+
+      .${SCRIPT_PREFIX}-content-option {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+      }
+
+      .${SCRIPT_PREFIX}-content-option input {
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        accent-color: #00aeec;
+      }
+
       .${SCRIPT_PREFIX}-mode-options {
         display: grid;
         gap: 10px;
@@ -450,6 +473,7 @@
   // ── 菜单与设置 ──
 
   function registerMenuCommands() {
+    GM_registerMenuCommand('设置复制内容', openCopyContentDialog);
     GM_registerMenuCommand('设置复制字幕快捷键', openShortcutCaptureDialog);
     GM_registerMenuCommand('设置单个视频页复制按钮', openVideoButtonModeDialog);
     GM_registerMenuCommand('开启／关闭调试记录', () => {
@@ -498,7 +522,7 @@
     }
     cancel.addEventListener('click', close);
     mask.addEventListener('click', event => { if (event.target === mask) close(); });
-    render(content, close);
+    render(content, close, actions);
     document.body.appendChild(mask);
     window.addEventListener('keydown', handleKey, true);
     closeSettings = close;
@@ -521,6 +545,31 @@
         });
         content.appendChild(option);
       }
+    });
+  }
+
+  function openCopyContentDialog() {
+    openSettings('设置复制内容', (content, close, actions) => {
+      const options = getCopyContentOptions();
+      const fields = createElement('div', 'content-options');
+      for (const [key, text] of [['includeTitle', '附带视频标题'], ['includeDescription', '附带视频简介']]) {
+        const label = createElement('label', 'content-option');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = options[key];
+        checkbox.addEventListener('change', () => { options[key] = checkbox.checked; });
+        label.append(checkbox, document.createTextNode(text));
+        fields.append(label);
+      }
+      const hint = createElement('p', 'shortcut-hint', '字幕为必选内容。没有字幕时不复制，保留剪贴板原内容。');
+      const save = createElement('button', '', '保存');
+      save.addEventListener('click', () => {
+        GM_setValue('copyContentOptions', options);
+        close();
+        showToast('复制内容设置已保存');
+      });
+      actions.append(save);
+      content.append(fields, hint);
     });
   }
 
@@ -723,6 +772,13 @@
 
   // ── 复制流程与反馈 ──
 
+  class NoSubtitlesError extends Error {
+    constructor() {
+      super('此视频暂无可复制的字幕');
+      this.name = 'NoSubtitlesError';
+    }
+  }
+
   async function copyCurrentPageSubtitles(button) {
     if (!isVideoLikePage()) return;
     const youtube = isYouTubeVideoPage();
@@ -734,28 +790,53 @@
 
   async function runCopy(read, button, context) {
     if (activeCopy) {
-      showToast('正在复制上一条字幕，请稍候。');
+      showToast('正在复制上一条字幕，请稍候。', 0);
       return activeCopy;
     }
     setButtonState(button, 'loading');
-    showToast('正在读取字幕…');
+    showToast('正在读取字幕…', 0);
     activeCopy = (async () => {
+      let resetDelay = 1600;
       try {
-        const { body, title } = await read();
-        const text = formatSubtitleBody(body);
-        if (!text) throw new Error('字幕内容为空');
+        const result = await read();
+        const subtitleText = formatSubtitleBody(result.body);
+        if (!subtitleText) throw new NoSubtitlesError();
+        const options = context.contentOptions;
+        let metadata = result;
+        let warning = '';
+        if (options.includeTitle || options.includeDescription) {
+          if (result.readMetadata) {
+            try {
+              metadata = { ...result, ...await result.readMetadata() };
+            } catch (error) {
+              warning = '附加信息未能完整读取';
+              traceCopy(context, 'metadata failed', () => ({ message: error.message }));
+            }
+          }
+          const missing = [];
+          if (options.includeTitle && !metadata.title) missing.push('标题');
+          if (options.includeDescription && typeof metadata.description !== 'string') missing.push('简介');
+          if (!warning && missing.length) warning = `${missing.join('、')}未能读取`;
+        }
+        const text = formatCopyText(subtitleText, metadata, options);
         // A request started on the previous video must never copy stale subtitles.
         if (context.href !== location.href) throw new Error('页面已切换，请重新复制当前视频');
         await writeClipboard(text);
         setButtonState(button, 'success');
-        showToast(`已复制字幕：${title}（${body.length} 行）`);
-        traceCopy(context, 'success', () => ({ lineCount: body.length, textLength: text.length }));
+        if (warning) resetDelay = 5000;
+        showToast(`已复制字幕：${result.title || '当前视频'}（${result.body.length} 行）${warning ? `；${warning}` : ''}`,
+          warning ? 5000 : 2400);
+        traceCopy(context, 'success', () => ({
+          lineCount: result.body.length, textLength: text.length, contentOptions: options, metadataWarning: warning,
+        }));
       } catch (error) {
-        setButtonState(button, 'error');
-        showToast(`复制失败：${toReadableError(error)}`);
+        const empty = error instanceof NoSubtitlesError;
+        resetDelay = 5000;
+        setButtonState(button, empty ? 'empty' : 'error');
+        showToast(empty ? error.message : `复制失败：${toReadableError(error)}`, resetDelay);
         traceCopy(context, 'failed', () => ({ message: error.message }));
       } finally {
-        if (button) buttonResetTimers.set(button, setTimeout(() => setButtonState(button, 'idle'), 1600));
+        if (button) buttonResetTimers.set(button, setTimeout(() => setButtonState(button, 'idle'), resetDelay));
       }
     })();
     try { await activeCopy; }
@@ -786,20 +867,24 @@
     }
   }
 
-  function showToast(message) {
+  function showToast(message, duration = 2400) {
     let toast = document.querySelector(`.${SCRIPT_PREFIX}-toast`);
     if (!toast) {
       toast = document.createElement('div');
       toast.className = `${SCRIPT_PREFIX}-toast`;
+      toast.setAttribute('role', 'status');
+      toast.setAttribute('aria-live', 'polite');
       document.body.appendChild(toast);
     }
 
     toast.textContent = message;
     toast.dataset.show = 'true';
     clearTimeout(showToast.timer);
-    showToast.timer = setTimeout(() => {
-      toast.dataset.show = 'false';
-    }, 2400);
+    if (duration > 0) {
+      showToast.timer = setTimeout(() => {
+        toast.dataset.show = 'false';
+      }, duration);
+    }
   }
 
   function updateVideoButtonDisplay(button = document.querySelector(`.${SCRIPT_PREFIX}-video-button`)) {
@@ -834,6 +919,7 @@
       loading: '复制中',
       success: '已复制',
       error: '复制失败',
+      empty: '暂无字幕',
       idle: '复制字幕',
     }[state] || '复制字幕';
   }
@@ -864,10 +950,29 @@
     const subtitlePayload = await requestJson(subtitleUrl, context);
     const body = extractSubtitleBody(subtitlePayload);
     if (!body.length) {
-      throw new Error('字幕内容为空');
+      throw new NoSubtitlesError();
     }
 
-    return { body, title: identity.title || identity.bvid || `av${identity.aid}` };
+    return {
+      body, title: identity.title,
+      description: context.videoInfo?.desc,
+      readMetadata: () => readBilibiliMetadata(identity, context),
+    };
+  }
+
+  async function readBilibiliMetadata(identity, context) {
+    let video = context.videoInfo;
+    const options = context.contentOptions;
+    if (!video || (options.includeDescription && typeof video.desc !== 'string') ||
+        (options.includeTitle && (!video.title || !Array.isArray(video.pages)))) {
+      video = await getViewInfo(identity, context);
+    }
+    const page = video.pages?.find(page => Number(page.cid) === identity.cid);
+    return {
+      title: normalizeText(video.title || identity.title),
+      partTitle: video.pages?.length > 1 ? normalizeText(page?.part || '') : '',
+      description: video.desc,
+    };
   }
 
   async function getCurrentVideoIdentity(context) {
@@ -880,6 +985,7 @@
     )) || '';
     const matches = bvid ? bvid === (initial.bvid || video.bvid)
       : urlAid && urlAid === Number(initial.aid || video.aid);
+    if (matches) context.videoInfo = video;
     const part = Number(url.searchParams.get('p') || (matches && (initial.p || video.p)) || 1);
     const page = matches ? (video.pages || initial.pages || [])[part - 1] : null;
     let identity = {
@@ -888,7 +994,7 @@
         (matches && !url.searchParams.has('p') ? initial.cid || video.cid : 0) || 0),
       title: matches ? video.title || '' : '',
     };
-    if (!identity.cid || !identity.aid || !identity.title) {
+    if (!identity.cid || (!identity.bvid && !identity.aid)) {
       const view = await getViewInfo(identity, context);
       const selected = view.pages?.[part - 1];
       if (!identity.cid && !selected && part !== 1) throw new Error(`未找到第 ${part} 分 P`);
@@ -917,7 +1023,7 @@
       bvid: view.bvid || normalized.bvid,
       aid: Number(view.aid || normalized.aid || 0),
       cid: Number(normalized.cid || firstPage?.cid || view.cid || 0),
-      title: normalized.title || view.title || normalized.bvid || `av${normalized.aid}`,
+      title: normalized.title || view.title || '',
     };
   }
 
@@ -937,6 +1043,7 @@
     if (!json.data) {
       throw new Error('无法读取视频信息');
     }
+    context.videoInfo = json.data;
     traceCopy(context, 'view info response', () => ({
       bvid: json.data.bvid,
       aid: json.data.aid,
@@ -958,7 +1065,7 @@
     }));
     if (subtitles.length) return chooseSubtitle(subtitles);
     if (data?.need_login_subtitle) throw new Error('字幕接口要求登录，请确认浏览器已登录 B 站');
-    throw new Error('此视频没有可复制的字幕轨道');
+    throw new NoSubtitlesError();
   }
 
   function chooseSubtitle(subtitles) {
@@ -1112,17 +1219,20 @@
           message: error?.message || String(error),
         }));
         const reason = normalizeText(response?.playabilityStatus?.reason || '');
-        throw new Error(reason || `此 YouTube 视频没有可复制的字幕轨道：${error?.message || String(error)}`);
+        if (context.href !== location.href) throw error;
+        if (reason) throw new Error(reason);
+        throw new NoSubtitlesError();
       }
     }
 
     if (!body.length) {
-      throw new Error('YouTube 字幕内容为空');
+      throw new NoSubtitlesError();
     }
 
     return {
       body,
       title: normalizeText(response?.videoDetails?.title || document.title.replace(/\s*-\s*YouTube\s*$/, '')),
+      description: response?.videoDetails?.shortDescription,
     };
   }
 
@@ -1315,7 +1425,7 @@
       throw timedTextError || error;
     }
 
-    throw new Error('YouTube 字幕内容为空');
+    throw new NoSubtitlesError();
   }
 
   async function fetchYouTubeTranscriptDomBody(context) {
@@ -1645,6 +1755,19 @@
     return lines.join(/[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ');
   }
 
+  function formatCopyText(subtitleText, metadata, options) {
+    const sections = [];
+    if (options.includeTitle && metadata.title) {
+      const part = metadata.partTitle && metadata.partTitle !== metadata.title ? `\n分 P：${metadata.partTitle}` : '';
+      sections.push(`标题：${metadata.title}${part}`);
+    }
+    if (options.includeDescription && typeof metadata.description === 'string' && metadata.description.trim()) {
+      sections.push(`简介：\n${metadata.description.trim()}`);
+    }
+    if (!sections.length) return subtitleText;
+    return [...sections, `字幕：\n${subtitleText}`].join('\n\n');
+  }
+
   function delay(milliseconds) {
     return new Promise(resolve => setTimeout(resolve, milliseconds));
   }
@@ -1689,6 +1812,11 @@
 
   function getVideoButtonMode() {
     return normalizeVideoButtonMode(GM_getValue('videoButtonMode', DEFAULT_VIDEO_BUTTON_MODE)) || DEFAULT_VIDEO_BUTTON_MODE;
+  }
+
+  function getCopyContentOptions() {
+    const saved = GM_getValue('copyContentOptions', {});
+    return { includeTitle: saved.includeTitle === true, includeDescription: saved.includeDescription === true };
   }
 
   function normalizeVideoButtonMode(input) {
@@ -1875,7 +2003,7 @@
   }
 
   function createCopyContext(source) {
-    return { id: ++copySequence, source, href: location.href };
+    return { id: ++copySequence, source, href: location.href, contentOptions: getCopyContentOptions() };
   }
 
   function traceCopy(context, event, payload) {
