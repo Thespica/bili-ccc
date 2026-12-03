@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili-CCC
 // @namespace    https://github.com/local/bili-ccc
-// @version      0.2.4
+// @version      0.2.6
 // @description  Copy subtitles from Bilibili pages and YouTube video pages.
 // @author       bili-ccc
 // @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
@@ -33,7 +33,7 @@
   // ── 配置与状态 ──
 
   const SCRIPT_PREFIX = 'bili-ccc';
-  const SCRIPT_VERSION = '0.2.4';
+  const SCRIPT_VERSION = '0.2.6';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const DEFAULT_VIDEO_BUTTON_MODE = 'full';
@@ -552,7 +552,11 @@
     openSettings('设置复制内容', (content, close, actions) => {
       const options = getCopyContentOptions();
       const fields = createElement('div', 'content-options');
-      for (const [key, text] of [['includeTitle', '附带视频标题'], ['includeDescription', '附带视频简介']]) {
+      for (const [key, text] of [
+        ['includeTitle', '附带视频标题'],
+        ['includePublishedAt', '附带视频发布时间'],
+        ['includeDescription', '附带视频简介'],
+      ]) {
         const label = createElement('label', 'content-option');
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
@@ -804,7 +808,7 @@
         const options = context.contentOptions;
         let metadata = result;
         let warning = '';
-        if (options.includeTitle || options.includeDescription) {
+        if (options.includeTitle || options.includePublishedAt || options.includeDescription) {
           if (result.readMetadata) {
             try {
               metadata = { ...result, ...await result.readMetadata() };
@@ -816,6 +820,7 @@
           const missing = [];
           if (options.includeTitle && !metadata.title) missing.push('标题');
           if (options.includeDescription && typeof metadata.description !== 'string') missing.push('简介');
+          if (options.includePublishedAt && !metadata.publishedAt) missing.push('发布时间');
           if (!warning && missing.length) warning = `${missing.join('、')}未能读取`;
         }
         const text = formatCopyText(subtitleText, metadata, options);
@@ -953,25 +958,30 @@
       throw new NoSubtitlesError();
     }
 
+    const publishedAt = formatPublishTime(Number(context.videoInfo?.pubdate));
     return {
-      body, title: identity.title,
+      body, title: identity.title, publishedAt,
       description: context.videoInfo?.desc,
-      readMetadata: () => readBilibiliMetadata(identity, context),
+      readMetadata: () => readBilibiliMetadata(identity, context, publishedAt),
     };
   }
 
-  async function readBilibiliMetadata(identity, context) {
+  async function readBilibiliMetadata(identity, context, publishedAt) {
     let video = context.videoInfo;
     const options = context.contentOptions;
-    if (!video || (options.includeDescription && typeof video.desc !== 'string') ||
-        (options.includeTitle && (!video.title || !Array.isArray(video.pages)))) {
-      video = await getViewInfo(identity, context);
+    const incomplete = !video || (options.includeDescription && typeof video.desc !== 'string') ||
+      (options.includePublishedAt && !publishedAt) ||
+      (options.includeTitle && (!video.title || !Array.isArray(video.pages)));
+    if (incomplete && !context.loadedViewInfo) {
+      video = { ...video, ...await getViewInfo(identity, context) };
+      publishedAt = formatPublishTime(Number(video.pubdate)) || publishedAt;
     }
     const page = video.pages?.find(page => Number(page.cid) === identity.cid);
     return {
       title: normalizeText(video.title || identity.title),
       partTitle: video.pages?.length > 1 ? normalizeText(page?.part || '') : '',
       description: video.desc,
+      publishedAt,
     };
   }
 
@@ -1044,6 +1054,7 @@
       throw new Error('无法读取视频信息');
     }
     context.videoInfo = json.data;
+    context.loadedViewInfo = true;
     traceCopy(context, 'view info response', () => ({
       bvid: json.data.bvid,
       aid: json.data.aid,
@@ -1233,6 +1244,7 @@
       body,
       title: normalizeText(response?.videoDetails?.title || document.title.replace(/\s*-\s*YouTube\s*$/, '')),
       description: response?.videoDetails?.shortDescription,
+      publishedAt: formatPublishTime(snapshot.publishDate),
     };
   }
 
@@ -1290,7 +1302,10 @@
       return candidate.response && candidateVideoId && candidateVideoId === targetVideoId;
     });
 
+    const dateSource = candidates.find(({ response }) => response?.videoDetails?.videoId === targetVideoId &&
+      response.microformat?.playerMicroformatRenderer?.publishDate);
     return {
+      publishDate: dateSource?.response.microformat.playerMicroformatRenderer.publishDate,
       source: matched?.source || '',
       response: matched?.response || null,
       candidates: summaries,
@@ -1755,12 +1770,27 @@
     return lines.join(/[\u3400-\u9FFF\uF900-\uFAFF]/.test(text) ? '，' : ', ');
   }
 
+  function formatPublishTime(value) {
+    // YouTube sometimes provides only a date. Keep the precision supplied by the platform.
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const milliseconds = typeof value === 'number' ? value * 1000 : Date.parse(value);
+    if (!Number.isFinite(milliseconds) || milliseconds <= 0) return '';
+    const date = new Date(milliseconds);
+    if (!Number.isFinite(date.getTime())) return '';
+    const local = date.toLocaleString('sv-SE', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+    return `${local}（北京时间）`;
+  }
+
   function formatCopyText(subtitleText, metadata, options) {
     const sections = [];
     if (options.includeTitle && metadata.title) {
       const part = metadata.partTitle && metadata.partTitle !== metadata.title ? `\n分 P：${metadata.partTitle}` : '';
       sections.push(`标题：${metadata.title}${part}`);
     }
+    if (options.includePublishedAt && metadata.publishedAt) sections.push(`发布时间：${metadata.publishedAt}`);
     if (options.includeDescription && typeof metadata.description === 'string' && metadata.description.trim()) {
       sections.push(`简介：\n${metadata.description.trim()}`);
     }
@@ -1816,7 +1846,11 @@
 
   function getCopyContentOptions() {
     const saved = GM_getValue('copyContentOptions', {});
-    return { includeTitle: saved.includeTitle === true, includeDescription: saved.includeDescription === true };
+    return {
+      includeTitle: saved.includeTitle === true,
+      includePublishedAt: saved.includePublishedAt !== false,
+      includeDescription: saved.includeDescription === true,
+    };
   }
 
   function normalizeVideoButtonMode(input) {
