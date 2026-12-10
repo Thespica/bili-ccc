@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bili-CCC
 // @namespace    https://github.com/local/bili-ccc
-// @version      0.2.6
+// @version      0.2.9
 // @description  Copy subtitles from Bilibili pages and YouTube video pages.
 // @author       bili-ccc
 // @icon         data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgdmlld0JveD0iMCAwIDEyOCAxMjgiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJCaWxpLUNDQyI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzAwYWVlYyIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik04IDQuNzVBMi43NSAyLjc1IDAgMCAxIDEwLjc1IDJoMi41QTIuNzUgMi43NSAwIDAgMSAxNiA0Ljc1VjVoMS4yNUEyLjc1IDIuNzUgMCAwIDEgMjAgNy43NXYxMC41QTIuNzUgMi43NSAwIDAgMSAxNy4yNSAyMUg2Ljc1QTIuNzUgMi43NSAwIDAgMSA0IDE4LjI1VjcuNzVBMi43NSAyLjc1IDAgMCAxIDYuNzUgNUg4di0uMjVabTEuNS4yNWg1di0uMjVjMC0uNjktLjU2LTEuMjUtMS4yNS0xLjI1aC0yLjVjLS42OSAwLTEuMjUuNTYtMS4yNSAxLjI1VjVabS0yLjc1IDEuNWMtLjY5IDAtMS4yNS41Ni0xLjI1IDEuMjV2MTAuNWMwIC42OS41NiAxLjI1IDEuMjUgMS4yNWgxMC41Yy42OSAwIDEuMjUtLjU2IDEuMjUtMS4yNVY3Ljc1YzAtLjY5LS41Ni0xLjI1LTEuMjUtMS4yNUg2Ljc1Wm0yLjc1IDQuMjVjMC0uNDEuMzQtLjc1Ljc1LS43NWgzLjVhLjc1Ljc1IDAgMCAxIDAgMS41aC0zLjVhLjc1Ljc1IDAgMCAxLS43NS0uNzVabTAgMy41YzAtLjQxLjM0LS43NS43NS0uNzVoNS41YS43NS43NSAwIDAgMSAwIDEuNWgtNS41YS43NS43NSAwIDAgMS0uNzUtLjc1WiIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTYgMTQpIHNjYWxlKDQpIi8+Cjwvc3ZnPgo=
@@ -33,7 +33,7 @@
   // ── 配置与状态 ──
 
   const SCRIPT_PREFIX = 'bili-ccc';
-  const SCRIPT_VERSION = '0.2.6';
+  const SCRIPT_VERSION = '0.2.9';
   const API_BASE = 'https://api.bilibili.com';
   const DEFAULT_SHORTCUT = getDefaultShortcut();
   const DEFAULT_VIDEO_BUTTON_MODE = 'full';
@@ -46,6 +46,7 @@
   const VIDEO_BUTTON_MODES = Object.keys(VIDEO_BUTTON_MODE_LABELS);
   const WATCHLATER_CARD_SELECTOR = '.watchlater-list-container > .video-card';
   const FAVORITE_CARD_SELECTOR = '.bili-video-card';
+  const SSR_ATTRIBUTE = 'data-server-rendered';
   const VIDEO_ANCHORS = [
     '#arc_toolbar_report .video-toolbar-right .video-tool-more',
     '.video-toolbar-right .video-tool-more',
@@ -60,7 +61,6 @@
   ].join(',');
   let scheduled = 0;
   let lastUrl = location.href;
-  let videoMountState = null;
   let activeCopy = null;
   let closeSettings = null;
   let copySequence = 0;
@@ -628,7 +628,7 @@
             [...record.addedNodes].some(node => !isScriptElement(node))))) scheduleEnhance();
     });
     observer.observe(document.body, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['href'],
+      childList: true, subtree: true, attributes: true, attributeFilter: ['href', SSR_ATTRIBUTE],
     });
     for (const event of ['load', 'popstate', 'hashchange', 'yt-navigate-finish', 'yt-page-data-updated', 'resize']) {
       window.addEventListener(event, () => scheduleEnhance(0));
@@ -670,8 +670,11 @@
       return;
     }
     const youtube = isYouTubeVideoPage();
-    if (!youtube && !isBilibiliToolbarReady()) return;
     const anchor = youtube ? document.querySelector(YOUTUBE_ACTIONS) : findVideoToolbarAnchor();
+    // Vue hydrates Bilibili's server-rendered tree in place. An extra child can
+    // make it replace #app, discarding the independently mounted navigation.
+    // Removing the SSR attribute wakes our observer even if all nodes are reused.
+    if (!youtube && anchor?.closest(`[${SSR_ATTRIBUTE}]`)) return;
     if (!anchor && !youtube && !isWatchlaterPlaybackPage()) {
       wrapper?.remove();
       return;
@@ -695,28 +698,6 @@
     updateVideoButtonDisplay();
   }
 
-  function isBilibiliToolbarReady() {
-    const header = document.querySelector('#biliMainHeader');
-    if (!header) return true;
-    const content = header.firstElementChild;
-    // Bilibili replaces server-rendered DOM during startup. Inserting a toolbar
-    // button before that finishes can leave its separately mounted header empty.
-    if (document.readyState !== 'complete' || !content) {
-      videoMountState = null;
-      return false;
-    }
-    if (videoMountState?.header !== header || videoMountState.content !== content) {
-      videoMountState = { header, content, readyAt: Date.now() + 2500 };
-      logDebug('waiting for page initialization', () => ({ header: describeElement(header) }));
-    }
-    const remaining = videoMountState.readyAt - Date.now();
-    if (remaining > 0) {
-      scheduleEnhance(remaining);
-      return false;
-    }
-    return true;
-  }
-
   function findVideoToolbarAnchor() {
     for (const [index, selector] of VIDEO_ANCHORS.entries()) {
       const anchor = queryAll(selector).find(element => !isScriptElement(element) && (index < 2 || isElementVisible(element)));
@@ -728,6 +709,7 @@
   function enhanceList() {
     const favorite = isFavoriteListPage();
     const root = favorite ? getFavoriteListRoot() : isWatchlaterPage() ? getWatchlaterRoot() : null;
+    if (root?.closest(`[${SSR_ATTRIBUTE}]`)) return;
     queryAll(`.${SCRIPT_PREFIX}-watchlater-button`).forEach(button => {
       if (!root?.contains(button)) button.remove();
     });
