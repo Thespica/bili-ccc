@@ -136,20 +136,42 @@
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions {
-        height: 36px;
+        align-self: center;
+        height: var(--bili-ccc-yt-action-height, 40px);
         margin-left: 8px;
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions .${SCRIPT_PREFIX}-video-button {
-        height: 36px;
+        height: 100%;
+        box-sizing: border-box;
         padding: 0 16px;
-        border-radius: 18px;
+        border-radius: 999px;
         background: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, .05));
         color: var(--yt-spec-text-primary, #0f0f0f);
         font-family: Roboto, Arial, sans-serif;
         font-size: 14px;
         font-weight: 500;
-        line-height: 36px;
+        line-height: normal;
+      }
+
+      .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions .${SCRIPT_PREFIX}-video-button svg {
+        width: 24px;
+        height: 24px;
+      }
+
+      .${SCRIPT_PREFIX}-youtube-tooltip {
+        position: fixed;
+        inset: auto;
+        margin: 0;
+        padding: 8px;
+        border: 0;
+        border-radius: 4px;
+        background: var(--yt-spec-tooltip-background, #6f6f6f);
+        color: #fff;
+        font: 400 12px/18px Roboto, Arial, sans-serif;
+        white-space: nowrap;
+        pointer-events: none;
+        transform: translateX(-50%);
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions .${SCRIPT_PREFIX}-video-button:hover {
@@ -158,11 +180,12 @@
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions.${SCRIPT_PREFIX}-video-button-wrap--icon {
-        width: 36px;
+        width: auto;
+        aspect-ratio: 1;
       }
 
       .${SCRIPT_PREFIX}-video-button-wrap--youtube-actions.${SCRIPT_PREFIX}-video-button-wrap--icon .${SCRIPT_PREFIX}-video-button {
-        width: 36px;
+        width: 100%;
         padding: 0;
       }
 
@@ -684,10 +707,18 @@
       const button = createCopyButton('video-button', copyCurrentPageSubtitles);
       button.append(createElement('span', 'video-button-label'));
       wrapper.appendChild(button);
+      if (youtube) bindYouTubeTooltip(wrapper, button);
     }
     const modifier = anchor
       ? youtube ? `${SCRIPT_PREFIX}-video-button-wrap--youtube-actions` : 'video-toolbar-right-item'
       : `${SCRIPT_PREFIX}-video-button-wrap--floating${youtube ? ` ${SCRIPT_PREFIX}-video-button-wrap--youtube` : ''}`;
+    if (youtube && anchor) {
+      // YouTube varies action size with the toolbar layout.
+      const nativeButton = Array.from(anchor.querySelectorAll('button')).find(button =>
+        !wrapper.contains(button) && button.offsetHeight > 0);
+      if (nativeButton) wrapper.style.setProperty('--bili-ccc-yt-action-height', `${nativeButton.offsetHeight}px`);
+      else wrapper.style.removeProperty('--bili-ccc-yt-action-height');
+    }
     wrapper.className = `${SCRIPT_PREFIX}-video-button-wrap ${modifier}`;
     if (anchor && !youtube) {
       if (wrapper.nextElementSibling !== anchor) anchor.before(wrapper);
@@ -696,6 +727,44 @@
       if (wrapper.parentElement !== parent) parent.appendChild(wrapper);
     }
     updateVideoButtonDisplay();
+  }
+
+  function bindYouTubeTooltip(wrapper, button) {
+    const tip = createElement('span', 'youtube-tooltip');
+    if (typeof tip.showPopover !== 'function') return;
+    tip.popover = 'manual';
+    tip.setAttribute('aria-hidden', 'true'); // The button already has an accessible name.
+    wrapper.append(tip);
+
+    const position = () => {
+      const rect = button.getBoundingClientRect();
+      tip.style.left = `${rect.left + rect.width / 2}px`;
+      tip.style.top = `${rect.bottom + 16}px`;
+    };
+    const show = () => {
+      if (!wrapper.classList.contains(`${SCRIPT_PREFIX}-video-button-wrap--youtube-actions`)) return;
+      position();
+      tip.showPopover();
+    };
+    const hide = () => tip.hidePopover();
+    button.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') show(); });
+    button.addEventListener('pointerleave', () => { if (!button.matches(':focus-visible')) hide(); });
+    button.addEventListener('focus', () => { if (button.matches(':focus-visible')) show(); });
+    button.addEventListener('blur', hide);
+    tip.addEventListener('toggle', () => {
+      if (tip.matches(':popover-open')) {
+        document.addEventListener('scroll', hide, true);
+        window.addEventListener('resize', hide);
+        document.addEventListener('keydown', dismiss);
+      } else {
+        document.removeEventListener('scroll', hide, true);
+        window.removeEventListener('resize', hide);
+        document.removeEventListener('keydown', dismiss);
+      }
+    });
+    function dismiss(event) {
+      if (event.key === 'Escape') hide();
+    }
   }
 
   function findVideoToolbarAnchor() {
@@ -897,8 +966,15 @@
         ? `复制字幕（${formatShortcutForDisplay(shortcut)}）`
         : '复制字幕'
       : getVideoButtonStateLabel(state);
-    button.title = title;
-    button.setAttribute('aria-label', button.title);
+    const tooltip = wrapper?.querySelector(`.${SCRIPT_PREFIX}-youtube-tooltip`);
+    if (tooltip && wrapper.classList.contains(`${SCRIPT_PREFIX}-video-button-wrap--youtube-actions`)) {
+      tooltip.textContent = getVideoButtonStateLabel(state);
+      button.removeAttribute('title');
+    } else {
+      tooltip?.hidePopover();
+      button.title = title;
+    }
+    button.setAttribute('aria-label', title);
   }
 
   function getVideoButtonStateLabel(state) {
@@ -1823,7 +1899,8 @@
   }
 
   function getVideoButtonMode() {
-    return normalizeVideoButtonMode(GM_getValue('videoButtonMode', DEFAULT_VIDEO_BUTTON_MODE)) || DEFAULT_VIDEO_BUTTON_MODE;
+    const fallback = isYouTubeVideoPage() ? 'icon' : DEFAULT_VIDEO_BUTTON_MODE;
+    return normalizeVideoButtonMode(GM_getValue('videoButtonMode', fallback)) || fallback;
   }
 
   function getCopyContentOptions() {
